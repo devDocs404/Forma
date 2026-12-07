@@ -15,5 +15,6 @@ pub mod pandora;
 pub mod slicer;
 pub mod stl;
 pub mod summary;
+pub mod thickness;
 
 pub use error::{Error, Result};

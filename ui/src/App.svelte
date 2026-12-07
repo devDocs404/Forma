@@ -3,6 +3,8 @@
   import { onMount } from "svelte";
   import { ago } from "./lib/format";
   import {
+    back,
+    forward,
     go,
     isPandoraConnected,
     loadMaterials,
@@ -58,7 +60,11 @@
 
   function onKey(e: KeyboardEvent) {
     const k = e.key.toLowerCase();
-    if (e.ctrlKey && k === "k") {
+    if (e.altKey && !e.ctrlKey && !e.shiftKey && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
+      e.preventDefault();
+      if (e.key === "ArrowLeft") back();
+      else forward();
+    } else if (e.ctrlKey && k === "k") {
       e.preventDefault();
       palette.open = !palette.open;
     } else if (e.ctrlKey && k === "1") {
@@ -74,10 +80,28 @@
   }
 </script>
 
-<svelte:window onkeydown={onKey} />
+<!-- Mouse side buttons: 3 = back, 4 = forward. mousedown is suppressed so
+     WebView2 doesn't also run its own (empty) history navigation. -->
+<svelte:window
+  onkeydown={onKey}
+  onmousedown={(e) => (e.button === 3 || e.button === 4) && e.preventDefault()}
+  onmouseup={(e) => {
+    if (e.button === 3) (e.preventDefault(), back());
+    else if (e.button === 4) (e.preventDefault(), forward());
+  }}
+/>
 
 <div class="shell">
   <header class="topbar">
+    <div class="history">
+      <button class="icon ghost sm" onclick={back} disabled={!nav.back.length} title="Back (Alt+←)" aria-label="Back"
+        ><Icon name="chevronLeft" size={16} /></button
+      >
+      <button class="icon ghost sm" onclick={forward} disabled={!nav.forward.length} title="Forward (Alt+→)" aria-label="Forward"
+        ><Icon name="chevronRight" size={16} /></button
+      >
+    </div>
+
     <button class="brand ghost" onclick={() => go({ view: "projects" })} aria-label="Forma home">
       <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true">
         <path d="m12 2 9 5-9 5-9-5z" fill="#8cc8f5" />
@@ -180,6 +204,15 @@
     padding: 0 12px;
     border-bottom: 1px solid var(--border);
     background: var(--bg);
+  }
+  .history {
+    display: flex;
+    gap: 0;
+    margin-right: 4px;
+  }
+  .history button:disabled {
+    opacity: 0.3;
+    background: transparent;
   }
   .brand {
     gap: 8px;

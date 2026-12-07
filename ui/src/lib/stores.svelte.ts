@@ -23,11 +23,45 @@ function initialRoute(): Route {
   return { view: "projects" };
 }
 
-export const nav = $state<{ route: Route }>({ route: initialRoute() });
+export const nav = $state<{ route: Route; back: Route[]; forward: Route[] }>({
+  route: initialRoute(),
+  back: [],
+  forward: [],
+});
 
-export function go(route: Route) {
+const HISTORY_LIMIT = 50;
+const sameRoute = (a: Route, b: Route) => JSON.stringify(a) === JSON.stringify(b);
+
+function show(route: Route) {
   nav.route = route;
   localStorage.setItem(ROUTE_KEY, JSON.stringify(route));
+}
+
+/** Navigate to a route, recording the current one in the back history.
+ *  `replace` swaps the current entry instead (e.g. arrowing through a list). */
+export function go(route: Route, opts: { replace?: boolean } = {}) {
+  if (sameRoute(route, nav.route)) return;
+  if (opts.replace) return show(route);
+  nav.back.push($state.snapshot(nav.route) as Route);
+  if (nav.back.length > HISTORY_LIMIT) nav.back.shift();
+  nav.forward.length = 0;
+  show(route);
+}
+
+/** Alt+Left / mouse back button. */
+export function back() {
+  const prev = nav.back.pop();
+  if (!prev) return;
+  nav.forward.push($state.snapshot(nav.route) as Route);
+  show(prev);
+}
+
+/** Alt+Right / mouse forward button. */
+export function forward() {
+  const next = nav.forward.pop();
+  if (!next) return;
+  nav.back.push($state.snapshot(nav.route) as Route);
+  show(next);
 }
 
 export function sectionOf(r: Route): Section {

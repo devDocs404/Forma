@@ -21,6 +21,15 @@ pub struct AppState {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        // Must be first: a second copy of Forma (installed or dev, same app id) would open the
+        // same database, so it exits immediately and brings the running window forward instead.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(w) = app.webview_windows().values().next() {
+                let _ = w.unminimize();
+                let _ = w.show();
+                let _ = w.set_focus();
+            }
+        }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
@@ -28,9 +37,27 @@ pub fn run() {
             std::fs::create_dir_all(&data)?;
             let db_path = data.join("forma.db");
 
+            let backup_path = data.join("forma.backup.db");
+
+            // A damaged database is set aside (never deleted) and the last good backup restored.
+            if db_path.exists() && !Db::is_healthy(&db_path) && Db::is_healthy(&backup_path) {
+                let stamp = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                for ext in ["", "-wal", "-shm"] {
+                    let f = data.join(format!("forma.db{ext}"));
+                    if f.exists() {
+                        std::fs::rename(&f, data.join(format!("forma.damaged-{stamp}.db{ext}")))?;
+                    }
+                }
+                std::fs::copy(&backup_path, &db_path)?;
+                eprintln!("forma: database was damaged; restored from forma.backup.db");
+            }
+
             // Rolling backup of the last good database, taken before anything changes it.
             if db_path.exists() {
-                let _ = Db::backup_file(&db_path, &data.join("forma.backup.db"));
+                let _ = Db::backup_file(&db_path, &backup_path);
             }
 
             let db = Db::open(&db_path)?;

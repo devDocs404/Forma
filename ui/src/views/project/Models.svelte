@@ -7,6 +7,7 @@
   import { confirmDialog, materialById, materials, toast } from "../../lib/stores.svelte";
   import Icon from "../../lib/ui/Icon.svelte";
   import Viewer from "../../lib/Viewer.svelte";
+  import { wallCheck } from "../../lib/walls";
 
   let {
     summary,
@@ -141,6 +142,7 @@
     else if (e.key === "Escape") selected = new Set();
   }
 
+  const walls = (f: FileSummary) => wallCheck(f.stats, summary.project.settings);
   const pct = (part: number, whole: number) => (whole > 0 ? (part / whole) * 100 : 0);
   const sizeOf = (f: FileSummary) =>
     f.stats ? f.stats.bboxMax.map((v, i) => (v - f.stats!.bboxMin[i]) * summary.project.settings.scale) : null;
@@ -207,6 +209,12 @@
                         <span class="badge danger">Missing source</span>
                       {:else if sizeOf(f)}
                         <span class="faint mono">{dims(sizeOf(f)!)}</span>
+                        {@const w = walls(f)}
+                        {#if w.level === "thin"}
+                          <span class="badge danger" title="{(w.belowMin * 100).toFixed(1)}% of the surface is under {summary.project.settings.minWallMm} mm">Thin walls</span>
+                        {:else if w.level === "warn"}
+                          <span class="badge warn" title="{(w.belowPreferred * 100).toFixed(1)}% of the surface is under {summary.project.settings.preferredWallMm} mm">Walls &lt; {summary.project.settings.preferredWallMm} mm</span>
+                        {/if}
                       {/if}
                     </span>
                   </div>
@@ -346,6 +354,20 @@
               <span>Triangles</span><span>{int(current.stats.triangles)}</span>
               <span>File</span><span>{bytes(current.sizeBytes)}</span>
             </div>
+            {@const w = walls(current)}
+            {#if w.level !== "unknown"}
+              <h3>Wall thickness</h3>
+              <div class="kv">
+                <span>Thinnest wall</span><span class:t-thin={w.minMm != null && w.minMm < summary.project.settings.minWallMm} class:t-warn={w.minMm != null && w.minMm >= summary.project.settings.minWallMm && w.minMm < summary.project.settings.preferredWallMm}>{w.minMm == null ? "over 3 mm" : `${w.minMm.toFixed(2)} mm`}</span>
+                <span>Under {summary.project.settings.minWallMm} mm</span><span class:t-thin={w.level === "thin"}>{(w.belowMin * 100).toFixed(1)}% of surface</span>
+                <span>Under {summary.project.settings.preferredWallMm} mm</span><span class:t-warn={w.belowPreferred >= 0.01}>{(w.belowPreferred * 100).toFixed(1)}% of surface</span>
+              </div>
+              {#if w.level === "thin"}
+                <p class="warn-note"><Icon name="alert" size={13} /> Some walls are thinner than {summary.project.settings.minWallMm} mm. Thicken them in CAD before sending to the supplier.</p>
+              {:else if w.level === "warn"}
+                <p class="warn-note soft"><Icon name="alert" size={13} /> Some walls are under {summary.project.settings.preferredWallMm} mm. OK for the supplier, but {summary.project.settings.preferredWallMm} mm is preferred.</p>
+              {/if}
+            {/if}
             {#if current.stats.inverted}
               <p class="warn-note"><Icon name="alert" size={13} /> Normals look inverted. Volume is still correct.</p>
             {/if}
@@ -589,6 +611,15 @@
   }
   .c-brim {
     background: #4ade80;
+  }
+  .t-thin {
+    color: var(--danger);
+  }
+  .t-warn {
+    color: var(--warn);
+  }
+  .warn-note.soft {
+    color: var(--muted, var(--body));
   }
   .warn-note {
     display: flex;

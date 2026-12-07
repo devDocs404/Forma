@@ -185,14 +185,35 @@ impl Db {
         Ok(())
     }
 
+    /// True when the database file opens and passes `PRAGMA quick_check`.
+    pub fn is_healthy(path: &Path) -> bool {
+        Connection::open(path)
+            .and_then(|c| c.query_row("PRAGMA quick_check", [], |r| r.get::<_, String>(0)))
+            .map(|r| r == "ok")
+            .unwrap_or(false)
+    }
+
     /// Consistent copy of an existing database file, taken without running migrations,
     /// so the backup is always the last state the previous version left behind.
+    ///
+    /// The copy is written to a temp file and only replaces `dest` once it is complete and
+    /// passes an integrity check, so a damaged source never destroys the last good backup.
     pub fn backup_file(src: &Path, dest: &Path) -> Result<()> {
-        let conn = Connection::open(src)?;
-        if dest.exists() {
-            std::fs::remove_file(dest)?;
+        let tmp = dest.with_extension("db.tmp");
+        if tmp.exists() {
+            std::fs::remove_file(&tmp)?;
         }
-        conn.execute("VACUUM INTO ?1", params![dest.to_string_lossy()])?;
+        let conn = Connection::open(src)?;
+        conn.execute("VACUUM INTO ?1", params![tmp.to_string_lossy()])?;
+        drop(conn);
+        let ok: String = Connection::open(&tmp)?.query_row("PRAGMA integrity_check", [], |r| r.get(0))?;
+        if ok != "ok" {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(Error::Io(std::io::Error::other(format!(
+                "backup copy failed integrity check: {ok}"
+            ))));
+        }
+        std::fs::rename(&tmp, dest)?;
         Ok(())
     }
 
@@ -515,6 +536,31 @@ mod tests {
         assert_eq!(db.get_project(p.id).unwrap().file_count, 1);
         db.delete_project(p.id).unwrap();
         assert_eq!(db.count_files().unwrap(), 0);
+    }
+
+    #[test]
+    fn damaged_source_never_replaces_good_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("forma.db");
+        let backup = dir.path().join("forma.backup.db");
+        {
+            let db = Db::open(&path).unwrap();
+            db.create_project("Keep me").unwrap();
+            db.conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);").unwrap();
+        }
+        Db::backup_file(&path, &backup).unwrap();
+        assert!(Db::is_healthy(&backup));
+
+        // Cut the file short the way a broken checkpoint would.
+        let bytes = std::fs::read(&path).unwrap();
+        std::fs::write(&path, &bytes[..bytes.len() / 2]).unwrap();
+        let _ = std::fs::remove_file(dir.path().join("forma.db-wal"));
+        let _ = std::fs::remove_file(dir.path().join("forma.db-shm"));
+        assert!(!Db::is_healthy(&path));
+
+        assert!(Db::backup_file(&path, &backup).is_err());
+        assert!(Db::is_healthy(&backup), "the good backup must survive");
+        assert!(!dir.path().join("forma.backup.db.tmp").exists());
     }
 
     #[test]

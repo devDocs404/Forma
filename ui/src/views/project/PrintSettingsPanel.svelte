@@ -36,6 +36,8 @@
     brimWidthMm: 8,
     firstLayerHeightMm: 0.3,
     calibrationFactor: 1,
+    preferredWallMm: 1.6,
+    minWallMm: 1.2,
   };
 
   function reset() {
@@ -80,7 +82,7 @@
 
     <div class="grid2">
       <label><span>Walls</span><input type="number" min="0" step="1" bind:value={s.wallCount} oninput={changed} /></label>
-      <label><span>Nozzle (mm)</span><input type="number" min="0.1" step="0.05" bind:value={s.nozzleDiameterMm} oninput={changed} /></label>
+      <label><span>Line width (mm)</span><input type="number" min="0.1" step="0.05" bind:value={s.nozzleDiameterMm} oninput={changed} /></label>
       <label><span>Layer height (mm)</span><input type="number" min="0.04" step="0.02" bind:value={s.layerHeightMm} oninput={changed} /></label>
       <label><span>Scale</span><input type="number" min="0.01" step="0.05" bind:value={s.scale} oninput={changed} /></label>
       <label><span>Top layers</span><input type="number" min="0" step="1" bind:value={s.topLayers} oninput={changed} /></label>
@@ -101,6 +103,16 @@
       {/if}
       <label><span>First layer (mm)</span><input type="number" min="0.05" step="0.05" bind:value={s.firstLayerHeightMm} oninput={changed} /></label>
     </div>
+
+    <h3>Wall thickness rule</h3>
+    <div class="grid2">
+      <label><span>Aim for at least (mm)</span><input type="number" min="0" step="0.1" bind:value={s.preferredWallMm} oninput={changed} /></label>
+      <label><span>Never below (mm)</span><input type="number" min="0" step="0.1" bind:value={s.minWallMm} oninput={changed} /></label>
+    </div>
+    <p class="note">
+      Models are flagged when more than 1% of their surface sits on a thinner wall. 1.6 mm = 4 lines of 0.4 mm,
+      1.2 mm = 3 lines.
+    </p>
 
     <h3>Tuning</h3>
     <div class="grid2">

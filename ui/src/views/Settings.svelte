@@ -36,6 +36,7 @@
   const shortcuts: [string, string][] = [
     ["Ctrl K", "Search everything / run an action"],
     ["Ctrl 1  ·  Ctrl 2", "Prints  ·  Inventory"],
+    ["Alt ←  ·  Alt →", "Back  ·  Forward (mouse side buttons too)"],
     ["Ctrl N", "New print project"],
     ["Ctrl O", "Import STL files (in a project)"],
     ["1 · 2 · 3", "Models · BOM · Cost tabs (in a project)"],

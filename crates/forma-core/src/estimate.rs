@@ -42,6 +42,10 @@ pub struct PrintSettings {
     pub first_layer_height_mm: f64,
     /// Multiplier applied to the final material volume (1.0 = none).
     pub calibration_factor: f64,
+    /// Design rule: walls should be at least this thick, mm (amber below it).
+    pub preferred_wall_mm: f64,
+    /// Design rule: walls must not be thinner than this, mm (red below it).
+    pub min_wall_mm: f64,
 }
 
 impl Default for PrintSettings {
@@ -59,6 +63,8 @@ impl Default for PrintSettings {
             brim_width_mm: 8.0,
             first_layer_height_mm: 0.3,
             calibration_factor: 1.0,
+            preferred_wall_mm: 1.6,
+            min_wall_mm: 1.2,
         }
     }
 }

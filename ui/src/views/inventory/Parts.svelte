@@ -59,7 +59,7 @@
     }
   }
 
-  const open = (id: number | undefined) => go({ view: "parts", filter, partId: id });
+  const open = (id: number | undefined, replace = false) => go({ view: "parts", filter, partId: id }, { replace });
 
   function onKey(e: KeyboardEvent) {
     const inField = (e.target as HTMLElement).closest("input, textarea, select");
@@ -73,7 +73,7 @@
     if ((e.key === "ArrowDown" || e.key === "ArrowUp") && rows.length) {
       e.preventDefault();
       const next = rows[Math.max(0, Math.min(rows.length - 1, i + (e.key === "ArrowDown" ? 1 : -1)))];
-      open(next.id);
+      open(next.id, true);
       queueMicrotask(() => tableEl?.querySelector(`[data-id="${next.id}"]`)?.scrollIntoView({ block: "nearest" }));
     } else if (e.key === "Escape") open(undefined);
   }

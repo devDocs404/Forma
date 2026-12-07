@@ -17,6 +17,8 @@ export interface PrintSettings {
   brimWidthMm: number;
   firstLayerHeightMm: number;
   calibrationFactor: number;
+  preferredWallMm: number;
+  minWallMm: number;
 }
 
 export interface Project {
@@ -48,6 +50,14 @@ export interface MeshStats {
   areaSide: number;
   footprintPerimeter: number;
   footprintArea: number;
+  thickness?: Thickness;
+}
+
+/** Area-weighted wall-thickness histogram (0.1 mm bins, 0–3 mm). */
+export interface Thickness {
+  hist: number[];
+  measuredArea: number;
+  minMm: number | null;
 }
 
 export type FileStatus = "pending" | "ready" | "error" | "missing";

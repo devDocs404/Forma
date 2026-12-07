@@ -8,7 +8,7 @@ pub struct Mesh {
 }
 
 /// Bump when `MeshStats` gains fields or changes meaning; older cached stats are recomputed.
-pub const STATS_VERSION: u32 = 2;
+pub const STATS_VERSION: u32 = 3;
 
 /// Geometric facts about a mesh. Nothing here is a print estimate.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -35,6 +35,8 @@ pub struct MeshStats {
     /// Convex hull of the geometry touching the bed (lowest 0.05 mm), used for brim/skirt.
     pub footprint_perimeter: f64,
     pub footprint_area: f64,
+    /// Wall thickness behind the surface (since stats version 3).
+    pub thickness: crate::thickness::Thickness,
 }
 
 /// Andrew's monotone chain. Returns the hull counter-clockwise without repeating the first point.
@@ -203,6 +205,7 @@ impl Mesh {
             area_up: up,
             area_down: down,
             area_side: side,
+            thickness: crate::thickness::measure(p, signed < 0.0),
         }
     }
 }

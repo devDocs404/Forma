@@ -1,6 +1,5 @@
 <script lang="ts">
   import { appDataDir } from "@tauri-apps/api/path";
-  import { openPath } from "@tauri-apps/plugin-opener";
   import { api } from "../lib/api";
   import { ago } from "../lib/format";
   import { loadPandora, pandora, syncPandora, toast } from "../lib/stores.svelte";
@@ -106,7 +105,7 @@
         <h2>Data</h2>
         <p class="muted">Projects, materials, the geometry cache and an automatic backup (taken at every launch). Everything stays on this PC.</p>
       </div>
-      <button class="sm" onclick={() => openPath(dataDir)} disabled={!dataDir}><Icon name="external" size={13} /> Open folder</button>
+      <button class="sm" onclick={() => api.openDataDir().catch((e) => toast(String(e), "error"))} disabled={!dataDir}><Icon name="external" size={13} /> Open folder</button>
     </div>
     <code class="path">{dataDir}</code>
   </section>

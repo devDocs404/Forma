@@ -30,6 +30,8 @@ pub fn run() {
                 let _ = w.set_focus();
             }
         }))
+        // Remembers size, position and maximized state between launches.
+        .plugin(tauri_plugin_window_state::Builder::default().build())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_dialog::init())
@@ -80,6 +82,7 @@ pub fn run() {
             commands::import_paths,
             commands::remove_files,
             commands::open_file_external,
+            commands::open_data_dir,
             commands::set_file_material,
             commands::set_slicer_weight,
             commands::link_pandora_project,

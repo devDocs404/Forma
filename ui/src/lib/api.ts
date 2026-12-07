@@ -294,6 +294,7 @@ export const api = {
     invoke<FileRecord[]>("import_paths", { projectId, paths }),
   removeFiles: (ids: number[]) => invoke<void>("remove_files", { ids }),
   openFileExternal: (fileId: number) => invoke<void>("open_file_external", { fileId }),
+  openDataDir: () => invoke<void>("open_data_dir"),
   setFileMaterial: (id: number, materialId: number | null) =>
     invoke<void>("set_file_material", { id, materialId }),
   readSlicerFiles: (projectId: number, paths: string[]) =>

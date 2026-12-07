@@ -394,6 +394,15 @@ pub async fn open_file_external(app: AppHandle, state: State<'_, AppState>, file
         .map_err(|e| format!("No program is set to open .{} files: {e}", file.format))
 }
 
+/// Opens Forma's data folder in Explorer.
+#[tauri::command]
+pub async fn open_data_dir(app: AppHandle) -> CmdResult<()> {
+    use tauri::Manager;
+    use tauri_plugin_opener::OpenerExt;
+    let dir = app.path().app_data_dir().map_err(err)?;
+    app.opener().open_path(dir.to_string_lossy(), None::<&str>).map_err(err)
+}
+
 // ---------- Pandora (inventory + BOM editing) ----------
 
 const PANDORA_URL: &str = "pandora.url";

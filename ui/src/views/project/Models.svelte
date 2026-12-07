@@ -198,7 +198,7 @@
         {/if}
       </div>
 
-      {#if cadFiles.length}
+      <div class="cad-slot">{#if cadFiles.length}
         <div class="cad">
           <button class="cad-head ghost" onclick={() => (cadOpen = !cadOpen)} aria-expanded={cadOpen}>
             <span class="chev" class:open={cadOpen}><Icon name="chevronRight" size={13} /></span>
@@ -227,7 +227,7 @@
             </ul>
           {/if}
         </div>
-      {/if}
+      {/if}</div>
 
       <div class="table" bind:this={tableEl}>
         <table>
@@ -452,6 +452,9 @@
     display: grid;
     grid-template-rows: auto auto 1fr auto;
     min-width: 0;
+    min-height: 0;
+  }
+  .cad-slot {
     min-height: 0;
   }
   .cad {

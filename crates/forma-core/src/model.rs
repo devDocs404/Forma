@@ -1,0 +1,114 @@
+use crate::estimate::PrintSettings;
+use crate::mesh::MeshStats;
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Project {
+    pub id: i64,
+    pub name: String,
+    pub description: String,
+    pub notes: String,
+    pub archived: bool,
+    /// Default material for files in this project.
+    pub material_id: Option<i64>,
+    pub settings: PrintSettings,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub file_count: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FileStatus {
+    Pending,
+    Ready,
+    Error,
+    Missing,
+}
+
+impl FileStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            FileStatus::Pending => "pending",
+            FileStatus::Ready => "ready",
+            FileStatus::Error => "error",
+            FileStatus::Missing => "missing",
+        }
+    }
+    pub fn parse(s: &str) -> Self {
+        match s {
+            "ready" => FileStatus::Ready,
+            "error" => FileStatus::Error,
+            "missing" => FileStatus::Missing,
+            _ => FileStatus::Pending,
+        }
+    }
+}
+
+/// A file's association with a project. Removing a record never touches the file on disk.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileRecord {
+    pub id: i64,
+    pub project_id: i64,
+    pub path: String,
+    pub name: String,
+    pub format: String,
+    pub size_bytes: i64,
+    pub mtime_ms: i64,
+    pub hash: Option<String>,
+    pub status: FileStatus,
+    pub error: Option<String>,
+    pub stats: Option<MeshStats>,
+    /// Per-file material override; `None` uses the project default.
+    pub material_id: Option<i64>,
+    pub added_at: i64,
+    pub analyzed_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Material {
+    pub id: i64,
+    pub name: String,
+    pub kind: String,
+    pub brand: String,
+    pub color: String,
+    /// g/cm³
+    pub density: f64,
+    pub spool_weight_g: f64,
+    pub spool_price: f64,
+    pub remaining_g: f64,
+    pub is_default: bool,
+}
+
+impl Material {
+    pub fn cost_per_gram(&self) -> f64 {
+        if self.spool_weight_g > 0.0 {
+            self.spool_price / self.spool_weight_g
+        } else {
+            0.0
+        }
+    }
+}
+
+/// Formats Forma can import now.
+pub const SUPPORTED_EXTENSIONS: &[&str] = &["stl"];
+/// Formats recognised but planned for later phases.
+pub const PLANNED_EXTENSIONS: &[&str] = &["3mf", "obj", "step", "stp", "iges", "igs", "amf", "ply"];
+
+pub fn format_of(path: &Path) -> String {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .unwrap_or_default()
+}
+
+pub fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}

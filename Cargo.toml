@@ -1,0 +1,18 @@
+[workspace]
+resolver = "2"
+members = ["crates/forma-core", "src-tauri"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+# Mesh parsing is CPU-heavy; keep the core fast even in debug builds.
+[profile.dev.package.forma-core]
+opt-level = 3
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

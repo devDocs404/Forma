@@ -1,0 +1,53 @@
+//! Content-addressed geometry cache: `<blake3>.mesh` (LE f32 triangle soup) and
+//! `<blake3>.json` (MeshStats). Identical files share one entry across projects.
+
+use crate::mesh::{Mesh, MeshStats};
+use crate::Result;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone)]
+pub struct GeometryCache {
+    dir: PathBuf,
+}
+
+impl GeometryCache {
+    pub fn new(dir: impl Into<PathBuf>) -> Result<Self> {
+        let dir = dir.into();
+        fs::create_dir_all(&dir)?;
+        Ok(Self { dir })
+    }
+
+    fn mesh_path(&self, hash: &str) -> PathBuf {
+        self.dir.join(format!("{hash}.mesh"))
+    }
+    fn stats_path(&self, hash: &str) -> PathBuf {
+        self.dir.join(format!("{hash}.json"))
+    }
+
+    pub fn load_stats(&self, hash: &str) -> Option<MeshStats> {
+        if !self.mesh_path(hash).exists() {
+            return None;
+        }
+        let bytes = fs::read(self.stats_path(hash)).ok()?;
+        serde_json::from_slice(&bytes).ok()
+    }
+
+    pub fn load_mesh_bytes(&self, hash: &str) -> Result<Vec<u8>> {
+        Ok(fs::read(self.mesh_path(hash))?)
+    }
+
+    pub fn store(&self, hash: &str, mesh: &Mesh, stats: &MeshStats) -> Result<()> {
+        write_atomic(&self.mesh_path(hash), &mesh.to_le_bytes())?;
+        write_atomic(&self.stats_path(hash), &serde_json::to_vec(stats)?)?;
+        Ok(())
+    }
+}
+
+/// Write to a temp file then rename, so a crash never leaves a half-written cache entry.
+fn write_atomic(path: &Path, data: &[u8]) -> Result<()> {
+    let tmp = path.with_extension("tmp");
+    fs::write(&tmp, data)?;
+    fs::rename(&tmp, path)?;
+    Ok(())
+}

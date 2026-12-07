@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { api } from "./api";
+  import Icon from "./ui/Icon.svelte";
   import { ModelViewer, type ViewName } from "./viewer";
 
   let { fileId, color }: { fileId: number | null; color?: string } = $props();
@@ -15,24 +16,39 @@
   let bbox = $state(false);
   let loadToken = 0;
 
+  // Meshes already fetched this session: switching back is instant.
+  const cache = new Map<number, Float32Array>();
+  const MAX_CACHED = 12;
+
   onMount(() => {
     viewer = new ModelViewer(host);
     return () => viewer?.dispose();
   });
+
+  async function fetchMesh(id: number) {
+    const hit = cache.get(id);
+    if (hit) return hit;
+    const m = await api.getMesh(id);
+    cache.set(id, m);
+    if (cache.size > MAX_CACHED) cache.delete(cache.keys().next().value!);
+    return m;
+  }
 
   $effect(() => {
     const id = fileId;
     const c = color;
     if (!viewer) return;
     const token = ++loadToken;
-    viewer.clear();
     error = null;
-    if (id == null) return;
-    loading = true;
-    api
-      .getMesh(id)
+    if (id == null) {
+      viewer.clear();
+      return;
+    }
+    loading = !cache.has(id);
+    fetchMesh(id)
       .then((positions) => {
         if (token !== loadToken || !viewer) return; // a newer selection won
+        viewer.clear();
         viewer.setModel(id, positions, c);
         viewer.setWireframe(wireframe);
         viewer.setBoundingBox(bbox);
@@ -46,35 +62,47 @@
   $effect(() => viewer?.setGrid(grid));
   $effect(() => viewer?.setBoundingBox(bbox));
 
-  const views: ViewName[] = ["iso", "front", "back", "left", "right", "top", "bottom"];
+  const views: [ViewName, string][] = [
+    ["iso", "3D"],
+    ["front", "F"],
+    ["back", "B"],
+    ["left", "L"],
+    ["right", "R"],
+    ["top", "T"],
+    ["bottom", "Bt"],
+  ];
 </script>
 
 <div class="viewer">
   <div class="canvas" bind:this={host}></div>
-  <div class="toolbar">
-    {#each views as v}
-      <button onclick={() => viewer?.setView(v)}>{v}</button>
-    {/each}
-    <span class="sep"></span>
-    <button onclick={() => viewer?.fit()} title="Fit to screen">fit</button>
-    <label><input type="checkbox" bind:checked={ortho} /> ortho</label>
-    <label><input type="checkbox" bind:checked={wireframe} /> wire</label>
-    <label><input type="checkbox" bind:checked={grid} /> grid</label>
-    <label><input type="checkbox" bind:checked={bbox} /> bbox</label>
+
+  <div class="bar top">
+    <div class="group">
+      {#each views as [v, label]}
+        <button onclick={() => viewer?.setView(v)} title="{v} view">{label}</button>
+      {/each}
+    </div>
+    <div class="group">
+      <button onclick={() => viewer?.fit()} title="Fit to screen"><Icon name="fit" size={13} /></button>
+      <button class:on={ortho} onclick={() => (ortho = !ortho)} title="Orthographic">Ortho</button>
+      <button class:on={wireframe} onclick={() => (wireframe = !wireframe)} title="Wireframe"><Icon name="wire" size={13} /></button>
+      <button class:on={grid} onclick={() => (grid = !grid)} title="Grid & axes"><Icon name="grid" size={13} /></button>
+      <button class:on={bbox} onclick={() => (bbox = !bbox)} title="Bounding box"><Icon name="box" size={13} /></button>
+    </div>
   </div>
-  {#if loading}<div class="overlay">Loading…</div>{/if}
+
+  {#if loading}<div class="overlay"><span class="spinner"></span></div>{/if}
   {#if error}<div class="overlay err">{error}</div>{/if}
-  {#if fileId == null}<div class="overlay muted">Select a file to preview</div>{/if}
+  {#if fileId == null && !loading}<div class="overlay muted">No preview</div>{/if}
+  <div class="hint faint">Drag to orbit · right-drag to pan · scroll to zoom</div>
 </div>
 
 <style>
   .viewer {
     position: relative;
     height: 100%;
-    min-height: 240px;
-    border-radius: 8px;
     overflow: hidden;
-    background: #1c1f24;
+    background: #0d0d0d;
   }
   .canvas {
     position: absolute;
@@ -85,29 +113,46 @@
     width: 100%;
     height: 100%;
   }
-  .toolbar {
+  .bar {
     position: absolute;
-    left: 6px;
-    right: 6px;
-    bottom: 6px;
+    left: 8px;
+    right: 8px;
     display: flex;
-    flex-wrap: wrap;
-    gap: 4px;
-    align-items: center;
-    font-size: 11px;
+    justify-content: space-between;
+    pointer-events: none;
   }
-  .toolbar button {
-    padding: 2px 6px;
-    font-size: 11px;
+  .top {
+    top: 8px;
   }
-  .toolbar label {
+  .group {
     display: flex;
-    align-items: center;
-    gap: 2px;
-    color: var(--muted);
+    gap: 1px;
+    padding: 2px;
+    border-radius: 7px;
+    background: rgb(17 17 17 / 0.85);
+    border: 1px solid var(--border);
+    backdrop-filter: blur(6px);
+    pointer-events: auto;
   }
-  .sep {
-    width: 6px;
+  .group button {
+    height: 24px;
+    min-width: 26px;
+    padding: 0 6px;
+    border: none;
+    background: transparent;
+    color: var(--body);
+    font-size: 11px;
+    font-family: var(--mono);
+    border-radius: 5px;
+  }
+  .group button:hover {
+    color: var(--ink);
+    background: var(--surface-3);
+  }
+  .group button.on {
+    color: var(--ink);
+    background: var(--surface-3);
+    box-shadow: inset 0 0 0 1px var(--border-strong);
   }
   .overlay {
     position: absolute;
@@ -115,14 +160,35 @@
     display: grid;
     place-items: center;
     pointer-events: none;
-    color: var(--text);
-  }
-  .muted {
-    color: var(--muted);
   }
   .err {
     color: var(--danger);
     padding: 1rem;
     text-align: center;
+  }
+  .spinner {
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    border: 2px solid var(--border-strong);
+    border-top-color: var(--ink);
+    animation: spin 0.7s linear infinite;
+  }
+  @keyframes spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+  .hint {
+    position: absolute;
+    left: 10px;
+    bottom: 8px;
+    font-size: 11px;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 0.2s;
+  }
+  .viewer:hover .hint {
+    opacity: 1;
   }
 </style>

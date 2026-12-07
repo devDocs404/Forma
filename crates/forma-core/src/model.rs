@@ -14,6 +14,8 @@ pub struct Project {
     /// Default material for files in this project.
     pub material_id: Option<i64>,
     pub settings: PrintSettings,
+    /// Linked Pandora (electronics inventory) project, for its BOM.
+    pub pandora_project_id: Option<i64>,
     pub created_at: i64,
     pub updated_at: i64,
     pub file_count: i64,
@@ -64,6 +66,8 @@ pub struct FileRecord {
     pub stats: Option<MeshStats>,
     /// Per-file material override; `None` uses the project default.
     pub material_id: Option<i64>,
+    /// Weight reported by a slicer, entered by the user. Preferred over the estimate.
+    pub slicer_weight_g: Option<f64>,
     pub added_at: i64,
     pub analyzed_at: Option<i64>,
 }
@@ -81,6 +85,8 @@ pub struct Material {
     pub spool_weight_g: f64,
     pub spool_price: f64,
     pub remaining_g: f64,
+    /// What the print supplier charges per gram (₹). 0 = no rate.
+    pub supplier_rate: f64,
     pub is_default: bool,
 }
 

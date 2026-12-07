@@ -1,7 +1,7 @@
 //! Content-addressed geometry cache: `<blake3>.mesh` (LE f32 triangle soup) and
 //! `<blake3>.json` (MeshStats). Identical files share one entry across projects.
 
-use crate::mesh::{Mesh, MeshStats};
+use crate::mesh::{Mesh, MeshStats, STATS_VERSION};
 use crate::Result;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -30,7 +30,9 @@ impl GeometryCache {
             return None;
         }
         let bytes = fs::read(self.stats_path(hash)).ok()?;
-        serde_json::from_slice(&bytes).ok()
+        let stats: MeshStats = serde_json::from_slice(&bytes).ok()?;
+        // Stats from an older Forma lack newer fields: treat as a miss so they are recomputed.
+        (stats.version == STATS_VERSION).then_some(stats)
     }
 
     pub fn load_mesh_bytes(&self, hash: &str) -> Result<Vec<u8>> {

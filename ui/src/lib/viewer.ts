@@ -34,7 +34,7 @@ export class ModelViewer {
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     host.appendChild(this.renderer.domElement);
 
-    this.scene.background = new THREE.Color(0x1c1f24);
+    this.scene.background = new THREE.Color(0x0d0d0d);
     this.scene.add(new THREE.HemisphereLight(0xffffff, 0x444455, 1.6));
     const sun = new THREE.DirectionalLight(0xffffff, 1.8);
     sun.position.set(1, -2, 3);
@@ -45,7 +45,7 @@ export class ModelViewer {
     for (const c of [this.persp, this.ortho]) c.up.set(0, 0, 1);
     this.camera = this.persp;
 
-    this.grid = new THREE.GridHelper(220, 22, 0x4a5160, 0x30353e);
+    this.grid = new THREE.GridHelper(220, 22, 0x3a3a3a, 0x1f1f1f);
     this.grid.rotation.x = Math.PI / 2; // into the XY plane
     this.scene.add(this.grid, this.axes);
 
@@ -175,7 +175,7 @@ export class ModelViewer {
       this.boxHelper = null;
     }
     if (this.models.size === 0) return;
-    this.boxHelper = new THREE.Box3Helper(this.sceneBox(), 0xffc857);
+    this.boxHelper = new THREE.Box3Helper(this.sceneBox(), 0x3291ff);
     this.boxHelper.visible = visible;
     this.scene.add(this.boxHelper);
   }

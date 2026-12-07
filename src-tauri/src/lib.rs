@@ -22,6 +22,7 @@ pub struct AppState {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             let data = app.path().app_data_dir()?;
             std::fs::create_dir_all(&data)?;
@@ -29,18 +30,18 @@ pub fn run() {
 
             // Rolling backup of the last good database, taken before anything changes it.
             if db_path.exists() {
-                if let Ok(db) = Db::open(&db_path) {
-                    let _ = db.backup_to(&data.join("forma.backup.db"));
-                }
+                let _ = Db::backup_file(&db_path, &data.join("forma.backup.db"));
             }
 
             let db = Db::open(&db_path)?;
             let cache = GeometryCache::new(data.join("cache"))?;
-            app.manage(AppState { db: Arc::new(Mutex::new(db)), cache });
+            let state = AppState { db: Arc::new(Mutex::new(db)), cache };
+            commands::requeue_stale(app.handle().clone(), &state);
+            app.manage(state);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            commands::dashboard,
+            commands::project_overviews,
             commands::list_projects,
             commands::create_project,
             commands::update_project,
@@ -50,6 +51,12 @@ pub fn run() {
             commands::import_paths,
             commands::remove_files,
             commands::set_file_material,
+            commands::set_slicer_weight,
+            commands::link_pandora_project,
+            commands::pandora_config,
+            commands::pandora_save_config,
+            commands::pandora_snapshot,
+            commands::pandora_sync,
             commands::check_files,
             commands::get_mesh,
             commands::list_materials,

@@ -11,6 +11,7 @@ pub mod error;
 pub mod estimate;
 pub mod mesh;
 pub mod model;
+pub mod pandora;
 pub mod stl;
 pub mod summary;
 

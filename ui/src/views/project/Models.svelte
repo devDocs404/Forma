@@ -1,0 +1,523 @@
+<script lang="ts">
+  import { revealItemInDir } from "@tauri-apps/plugin-opener";
+  import { api, type FileSummary, type ProjectSummary } from "../../lib/api";
+  import { bytes, cm2, cm3, dims, grams, int, matches, money } from "../../lib/format";
+  import { confirmDialog, materialById, materials, toast } from "../../lib/stores.svelte";
+  import Icon from "../../lib/ui/Icon.svelte";
+  import Viewer from "../../lib/Viewer.svelte";
+
+  let { summary, refresh, onImport }: { summary: ProjectSummary; refresh: () => Promise<void>; onImport: () => void } =
+    $props();
+
+  let selected = $state<Set<number>>(new Set());
+  let focused = $state<number | null>(null);
+  let anchor: number | null = null;
+  let query = $state("");
+  type SortKey = "name" | "weight" | "cost" | "volume";
+  let sortKey = $state<SortKey>("name");
+  let sortAsc = $state(true);
+  let searchEl = $state<HTMLInputElement>();
+  let tableEl = $state<HTMLDivElement>();
+
+  const value = (f: FileSummary, k: SortKey): number | string =>
+    k === "name"
+      ? f.name.toLowerCase()
+      : k === "weight"
+        ? (f.weightG ?? -1)
+        : k === "cost"
+          ? (f.supplierCost ?? -1)
+          : (f.estimate?.geometricVolumeMm3 ?? -1);
+
+  const rows = $derived.by(() => {
+    const list = summary.files.filter((f) => matches(f.name, query));
+    const dir = sortAsc ? 1 : -1;
+    return list.sort((a, b) => {
+      const va = value(a, sortKey),
+        vb = value(b, sortKey);
+      return va < vb ? -dir : va > vb ? dir : 0;
+    });
+  });
+
+  // Auto-focus the first model so the viewer is never empty.
+  $effect(() => {
+    if (focused == null && rows.length) focused = rows[0].id;
+    if (focused != null && !summary.files.some((f) => f.id === focused)) focused = rows[0]?.id ?? null;
+  });
+
+  const current = $derived(summary.files.find((f) => f.id === focused) ?? null);
+  const currentMaterial = $derived(materialById(current?.effectiveMaterialId));
+  const t = $derived(summary.totals);
+
+  function sortBy(k: SortKey) {
+    if (sortKey === k) sortAsc = !sortAsc;
+    else {
+      sortKey = k;
+      sortAsc = k === "name";
+    }
+  }
+
+  function select(id: number, e?: MouseEvent | KeyboardEvent) {
+    const next = new Set(selected);
+    if (e?.shiftKey && anchor != null) {
+      const ids = rows.map((r) => r.id);
+      const [a, b] = [ids.indexOf(anchor), ids.indexOf(id)].sort((x, y) => x - y);
+      if (!e.ctrlKey) next.clear();
+      ids.slice(a, b + 1).forEach((i) => next.add(i));
+    } else if (e?.ctrlKey) {
+      next.has(id) ? next.delete(id) : next.add(id);
+      anchor = id;
+    } else {
+      next.clear();
+      next.add(id);
+      anchor = id;
+    }
+    selected = next;
+    focused = id;
+    queueMicrotask(() => tableEl?.querySelector(`[data-id="${id}"]`)?.scrollIntoView({ block: "nearest" }));
+  }
+
+  async function removeSelected() {
+    const ids = selected.size ? [...selected] : focused != null ? [focused] : [];
+    if (!ids.length) return;
+    const ok = await confirmDialog({
+      title: `Remove ${ids.length} model${ids.length > 1 ? "s" : ""} from this project?`,
+      message: "Only the project link is removed. The STL files stay on disk.",
+      confirmLabel: "Remove",
+      danger: true,
+    });
+    if (!ok) return;
+    await api.removeFiles(ids);
+    selected = new Set();
+    toast(`Removed ${ids.length} model${ids.length > 1 ? "s" : ""}`, "ok");
+    refresh();
+  }
+
+  async function setMaterial(f: FileSummary, v: string) {
+    await api.setFileMaterial(f.id, v === "" ? null : Number(v));
+    refresh();
+  }
+
+  async function setSlicer(f: FileSummary, v: string) {
+    const g = v.trim() === "" ? null : Number(v);
+    if (g === f.slicerWeightG || (g != null && !(g > 0))) return;
+    await api.setSlicerWeight(f.id, g);
+    refresh();
+  }
+
+  function onKey(e: KeyboardEvent) {
+    const inField = (e.target as HTMLElement).closest("input, textarea, select");
+    const k = e.key.toLowerCase();
+    if (e.ctrlKey && k === "f") {
+      e.preventDefault();
+      searchEl?.focus();
+      return;
+    }
+    if (inField) return;
+    const i = rows.findIndex((r) => r.id === focused);
+    if (e.key === "ArrowDown" && rows.length) {
+      e.preventDefault();
+      select(rows[Math.min(rows.length - 1, i + 1)].id, e);
+    } else if (e.key === "ArrowUp" && rows.length) {
+      e.preventDefault();
+      select(rows[Math.max(0, i - 1)].id, e);
+    } else if (e.ctrlKey && k === "a") {
+      e.preventDefault();
+      selected = new Set(rows.map((r) => r.id));
+    } else if (e.key === "Delete") removeSelected();
+    else if (e.key === "Escape") selected = new Set();
+  }
+
+  const pct = (part: number, whole: number) => (whole > 0 ? (part / whole) * 100 : 0);
+  const sizeOf = (f: FileSummary) =>
+    f.stats ? f.stats.bboxMax.map((v, i) => (v - f.stats!.bboxMin[i]) * summary.project.settings.scale) : null;
+</script>
+
+<svelte:window onkeydown={onKey} />
+
+{#if summary.files.length === 0}
+  <div class="empty fade-in">
+    <div class="icon-wrap"><Icon name="upload" size={20} /></div>
+    <h2>Drop STL files here</h2>
+    <p>Drag files or folders onto the window, or pick them. They're analysed in the background, and you can keep working while that runs.</p>
+    <div class="row">
+      <button class="primary" onclick={onImport}><Icon name="upload" size={14} /> Import STL</button>
+      <kbd>Ctrl O</kbd>
+    </div>
+  </div>
+{:else}
+  <div class="layout">
+    <section class="list">
+      <div class="list-tools">
+        <div class="search">
+          <Icon name="search" size={14} />
+          <input bind:this={searchEl} bind:value={query} placeholder="Filter models  (Ctrl F)" />
+        </div>
+        <div class="grow"></div>
+        {#if selected.size > 1}
+          <span class="muted">{selected.size} selected</span>
+          <button class="sm danger" onclick={removeSelected}><Icon name="trash" size={13} /> Remove</button>
+        {/if}
+      </div>
+
+      <div class="table" bind:this={tableEl}>
+        <table>
+          <thead>
+            <tr>
+              <th class="sortable" class:sorted={sortKey === "name"} onclick={() => sortBy("name")}>Model</th>
+              <th>Material</th>
+              <th class="num sortable" class:sorted={sortKey === "weight"} onclick={() => sortBy("weight")}>Weight</th>
+              <th class="num" title="Weight from your slicer, if you have it">Slicer g</th>
+              <th class="num sortable" class:sorted={sortKey === "cost"} onclick={() => sortBy("cost")}>Supplier</th>
+            </tr>
+          </thead>
+          <tbody>
+            {#each rows as f (f.id)}
+              {@const m = materialById(f.effectiveMaterialId)}
+              <tr
+                data-id={f.id}
+                class="clickable"
+                class:selected={selected.has(f.id) || (selected.size === 0 && focused === f.id)}
+                onclick={(e) => select(f.id, e)}
+              >
+                <td class="model"><div class="model-cell">
+                  <span class="swatch" style:background={m?.color ?? "#555"}></span>
+                  <div class="cell">
+                    <span class="truncate fname" title={f.path}>{f.name}</span>
+                    <span class="sub">
+                      {#if f.status === "pending"}
+                        <span class="badge warn"><span class="dot pulse"></span>Analysing</span>
+                      {:else if f.status === "error"}
+                        <span class="badge danger" title={f.error ?? ""}>Error</span><span class="faint truncate">{f.error}</span>
+                      {:else if f.status === "missing"}
+                        <span class="badge danger">Missing source</span>
+                      {:else if sizeOf(f)}
+                        <span class="faint mono">{dims(sizeOf(f)!)}</span>
+                      {/if}
+                    </span>
+                  </div>
+                </div></td>
+                <td onclick={(e) => e.stopPropagation()}>
+                  <select
+                    class="mini"
+                    value={f.materialId == null ? "" : String(f.materialId)}
+                    onchange={(e) => setMaterial(f, e.currentTarget.value)}
+                  >
+                    <option value="">{materialById(summary.project.materialId)?.name ?? "None"} (default)</option>
+                    {#each materials.list as mm}<option value={String(mm.id)}>{mm.name}</option>{/each}
+                  </select>
+                </td>
+                <td class="num">
+                  {#if f.weightG != null}
+                    <span class:est={f.weightSource === "estimate"}>{grams(f.weightG)}</span>
+                  {:else}<span class="faint">—</span>{/if}
+                </td>
+                <td class="num" onclick={(e) => e.stopPropagation()}>
+                  <input
+                    class="slicer"
+                    type="number"
+                    min="0"
+                    step="0.1"
+                    placeholder={f.estimate ? f.estimate.weightG.toFixed(1) : "—"}
+                    value={f.slicerWeightG ?? ""}
+                    aria-label="Slicer weight for {f.name}"
+                    onchange={(e) => setSlicer(f, e.currentTarget.value)}
+                    onkeydown={(e) => e.key === "Enter" && e.currentTarget.blur()}
+                  />
+                </td>
+                <td class="num">
+                  {#if f.supplierCost != null}{money(f.supplierCost)}
+                  {:else if f.weightG != null}<span class="faint" title="No supplier rate for this material">no rate</span>
+                  {:else}<span class="faint">—</span>{/if}
+                </td>
+              </tr>
+            {:else}
+              <tr><td colspan="5" class="faint center">No models match “{query}”</td></tr>
+            {/each}
+          </tbody>
+        </table>
+      </div>
+
+      <footer class="totals">
+        <span class="muted">{t.files} models</span>
+        {#if t.pending}<span class="badge warn"><span class="dot pulse"></span>analysing {t.pending}</span>{/if}
+        {#if t.missing}<span class="badge danger">{t.missing} missing</span>{/if}
+        {#if t.errors}<span class="badge danger">{t.errors} errors</span>{/if}
+        <div class="grow"></div>
+        <span><span class="faint">Filament</span> <b class="mono">{grams(t.weightG)}</b></span>
+        <span><span class="faint">Own spool</span> <b class="mono">{money(t.filamentCost)}</b></span>
+        <span class="quote"><span class="faint">Supplier quote</span> <b class="mono">{money(t.supplierCost)}</b></span>
+      </footer>
+    </section>
+
+    <aside class="inspector">
+      <div class="viewer-wrap">
+        <Viewer fileId={current?.status === "ready" ? current.id : null} color={currentMaterial?.color} />
+      </div>
+      {#if current}
+        <div class="details fade-in">
+          <div>
+            <h2 class="truncate" title={current.name}>{current.name}</h2>
+            <button class="path ghost sm" title="Show in folder" onclick={() => revealItemInDir(current.path)}>
+              <Icon name="folder" size={12} /><span class="truncate">{current.path}</span>
+            </button>
+          </div>
+
+          {#if current.error}<p class="err">{current.error}</p>{/if}
+
+          {#if current.stats && current.estimate}
+            {@const e = current.estimate}
+            {@const sz = sizeOf(current)!}
+            <div class="big">
+              <div class="stat">
+                <span class="label">{current.weightSource === "slicer" ? "Slicer weight" : "Estimated weight"}</span>
+                <span class="value">{grams(current.weightG ?? e.weightG)}</span>
+                {#if current.weightSource === "slicer"}
+                  <span class="sub">estimate {grams(e.weightG)} · {((e.weightG / current.weightG! - 1) * 100).toFixed(1)}%</span>
+                {/if}
+              </div>
+              <div class="stat">
+                <span class="label">Supplier quote</span>
+                <span class="value">{current.supplierCost != null ? money(current.supplierCost) : "—"}</span>
+                <span class="sub">{currentMaterial ? `${currentMaterial.name} · ₹${currentMaterial.supplierRate}/g` : "no material"}</span>
+              </div>
+            </div>
+
+            <div class="breakdown">
+              <div class="stack" aria-hidden="true">
+                <span class="c-shell" style:width="{pct(e.shellVolumeMm3, e.materialVolumeMm3)}%"></span>
+                <span class="c-infill" style:width="{pct(e.infillVolumeMm3, e.materialVolumeMm3)}%"></span>
+                <span class="c-overlap" style:width="{pct(e.overlapVolumeMm3, e.materialVolumeMm3)}%"></span>
+                <span class="c-brim" style:width="{pct(e.adhesionVolumeMm3, e.materialVolumeMm3)}%"></span>
+              </div>
+              <div class="legend">
+                <span><i class="c-shell"></i>Walls & skins <b class="mono">{cm3(e.shellVolumeMm3)}</b></span>
+                <span><i class="c-infill"></i>Infill <b class="mono">{cm3(e.infillVolumeMm3)}</b></span>
+                <span><i class="c-overlap"></i>Overlap <b class="mono">{cm3(e.overlapVolumeMm3)}</b></span>
+                <span><i class="c-brim"></i>{summary.project.settings.adhesion === "skirt" ? "Skirt" : "Brim"} <b class="mono">{cm3(e.adhesionVolumeMm3)}</b></span>
+              </div>
+            </div>
+
+            <h3>Geometry</h3>
+            <div class="kv">
+              <span>Size</span><span>{dims(sz)}</span>
+              <span>Model volume</span><span>{cm3(e.geometricVolumeMm3)}</span>
+              <span>Surface area</span><span>{cm2(current.stats.surfaceArea)}</span>
+              <span>Triangles</span><span>{int(current.stats.triangles)}</span>
+              <span>File</span><span>{bytes(current.sizeBytes)}</span>
+            </div>
+            {#if current.stats.inverted}
+              <p class="warn-note"><Icon name="alert" size={13} /> Normals look inverted. Volume is still correct.</p>
+            {/if}
+            <p class="note">
+              Model volume is the solid geometry. Weight is the estimated filament, including walls, infill, overlap and adhesion.
+              Supports aren't included. Enter the slicer's weight to override it.
+            </p>
+          {/if}
+        </div>
+      {/if}
+    </aside>
+  </div>
+{/if}
+
+<style>
+  .layout {
+    height: 100%;
+    display: grid;
+    grid-template-columns: 1fr 380px;
+    min-height: 0;
+  }
+  .list {
+    display: grid;
+    grid-template-rows: auto 1fr auto;
+    min-width: 0;
+    min-height: 0;
+  }
+  .list-tools {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 12px;
+  }
+  .search {
+    width: 260px;
+  }
+  .table {
+    overflow: auto;
+    border-top: 1px solid var(--border);
+  }
+  td.model {
+    height: 52px;
+    width: 100%;
+    max-width: 0;
+  }
+  .model-cell {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+  }
+  .cell {
+    display: grid;
+    min-width: 0;
+    line-height: 18px;
+  }
+  .fname {
+    font-weight: 500;
+  }
+  .sub {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+    font-size: 12px;
+    min-width: 0;
+  }
+  .sub .mono {
+    font-size: 11.5px;
+  }
+  select.mini {
+    height: 28px;
+    font-size: 12.5px;
+    max-width: 170px;
+    background: transparent;
+    border-color: transparent;
+  }
+  tr:hover select.mini,
+  select.mini:focus {
+    border-color: var(--border);
+    background: var(--bg);
+  }
+  .est::before {
+    content: "~";
+    color: var(--faint);
+  }
+  input.slicer {
+    width: 74px;
+    height: 28px;
+    text-align: right;
+    background: transparent;
+    border-color: transparent;
+  }
+  tr:hover input.slicer,
+  input.slicer:focus,
+  input.slicer:not(:placeholder-shown) {
+    border-color: var(--border);
+    background: var(--bg);
+  }
+  input.slicer::placeholder {
+    color: #3c3c3c;
+  }
+  .center {
+    text-align: center;
+  }
+  .pulse {
+    animation: pulse 1.2s ease-in-out infinite;
+  }
+  @keyframes pulse {
+    50% {
+      opacity: 0.3;
+    }
+  }
+  .totals {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    padding: 10px 14px;
+    border-top: 1px solid var(--border);
+    background: var(--surface);
+    font-size: 12.5px;
+  }
+  .totals b {
+    font-weight: 500;
+    margin-left: 4px;
+  }
+  .quote b {
+    color: var(--ink);
+    font-size: 14px;
+  }
+  .inspector {
+    border-left: 1px solid var(--border);
+    overflow: auto;
+    min-height: 0;
+  }
+  .viewer-wrap {
+    height: 320px;
+    border-bottom: 1px solid var(--border);
+  }
+  .details {
+    padding: 16px;
+    display: grid;
+    gap: 16px;
+  }
+  .path {
+    max-width: 100%;
+    margin: 2px 0 0 -8px;
+    color: var(--faint);
+    font-weight: 400;
+    font-size: 11.5px;
+    justify-content: flex-start;
+  }
+  .err {
+    color: var(--danger);
+    margin: 0;
+  }
+  .big {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 12px;
+  }
+  .breakdown {
+    display: grid;
+    gap: 10px;
+  }
+  .stack {
+    display: flex;
+    height: 8px;
+    border-radius: 4px;
+    overflow: hidden;
+    background: var(--surface-2);
+    gap: 1px;
+  }
+  .legend {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 4px 12px;
+    font-size: 12px;
+    color: var(--body);
+  }
+  .legend span {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .legend b {
+    margin-left: auto;
+    font-weight: 400;
+    color: var(--ink);
+    font-size: 11.5px;
+  }
+  .legend i {
+    width: 8px;
+    height: 8px;
+    border-radius: 2px;
+  }
+  .c-shell {
+    background: #5aa9e6;
+  }
+  .c-infill {
+    background: #8b7cf6;
+  }
+  .c-overlap {
+    background: #f5a623;
+  }
+  .c-brim {
+    background: #4ade80;
+  }
+  .warn-note {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+    margin: 0;
+    font-size: 12px;
+    color: var(--warn);
+  }
+</style>

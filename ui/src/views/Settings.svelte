@@ -1,51 +1,212 @@
 <script lang="ts">
-  import { getCurrency, setCurrency } from "../lib/format";
+  import { appDataDir } from "@tauri-apps/api/path";
+  import { openPath } from "@tauri-apps/plugin-opener";
+  import { api } from "../lib/api";
+  import { ago } from "../lib/format";
+  import { loadPandora, pandora, syncPandora, toast } from "../lib/stores.svelte";
+  import Icon from "../lib/ui/Icon.svelte";
 
-  let currency = $state(getCurrency());
-  $effect(() => setCurrency(currency));
+  let url = $state(pandora.config?.url ?? "");
+  let token = $state("");
+  let saving = $state(false);
+  let dataDir = $state("");
+  appDataDir().then((d) => (dataDir = d));
+
+  $effect(() => {
+    if (pandora.config && !url) url = pandora.config.url;
+  });
+
+  const hasToken = $derived(pandora.config?.hasToken ?? false);
+  const canSave = $derived(url.trim().length > 0 && (hasToken || token.trim().length > 0));
+
+  async function saveAndSync() {
+    saving = true;
+    try {
+      await api.pandoraSaveConfig(url.trim(), token.trim() ? token.trim() : null);
+      token = "";
+      await loadPandora();
+      await syncPandora();
+    } catch (e) {
+      toast(String(e), "error");
+    } finally {
+      saving = false;
+    }
+  }
+
+  const shortcuts: [string, string][] = [
+    ["Ctrl K", "Search everything / run an action"],
+    ["Ctrl 1  ·  Ctrl 2", "Prints  ·  Inventory"],
+    ["Ctrl N", "New print project"],
+    ["Ctrl O", "Import STL files (in a project)"],
+    ["1 · 2 · 3", "Models · BOM · Cost tabs (in a project)"],
+    ["↑ ↓", "Move through models or parts"],
+    ["Ctrl F", "Filter the current list"],
+    ["Ctrl A", "Select all models"],
+    ["Delete", "Remove selected models from the project (files stay on disk)"],
+    ["F5", "Re-check files: missing or changed → re-analyse"],
+    ["Esc", "Close panel / clear selection"],
+    ["Ctrl ,", "Settings"],
+  ];
 </script>
 
-<div class="page">
+<div class="page fade-in">
   <h1>Settings</h1>
-  <div class="card form">
-    <label>Currency symbol <input bind:value={currency} maxlength="4" /></label>
-  </div>
-  <div class="card">
-    <h3>Keyboard shortcuts</h3>
-    <div class="kv">
-      <span>Ctrl + N</span><span>New project (Projects page)</span>
-      <span>Ctrl + O</span><span>Import files (inside a project)</span>
-      <span>Ctrl + F</span><span>Search files</span>
-      <span>Ctrl + A</span><span>Select all files</span>
-      <span>Delete</span><span>Remove selected files from project (files on disk are kept)</span>
-      <span>F5</span><span>Re-check files: missing / modified → re-analyse</span>
-      <span>Escape</span><span>Clear selection</span>
+
+  <section class="panel card">
+    <div class="card-head">
+      <div class="icon-box"><Icon name="database" size={18} /></div>
+      <div class="grow">
+        <h2>Pandora inventory</h2>
+        <p class="muted">Read-only connection to the Turso database behind Pandora. Forma never writes to it.</p>
+      </div>
+      {#if pandora.snapshot}
+        <span class="badge ok"><span class="dot"></span>Synced {ago(pandora.snapshot.syncedAt)}</span>
+      {:else if hasToken}
+        <span class="badge">Not synced</span>
+      {:else}
+        <span class="badge">Not connected</span>
+      {/if}
     </div>
-  </div>
-  <p class="note">
-    Data is stored locally in %APPDATA%\dev.forma.desktop (database, backup and geometry cache). No account or
-    network connection is needed.
-  </p>
+
+    <div class="form">
+      <label>
+        <span>Database URL</span>
+        <input bind:value={url} placeholder="libsql://pandora-yourname.turso.io" spellcheck="false" />
+      </label>
+      <label>
+        <span>Read-only token {#if hasToken}<i class="faint">(saved. Leave empty to keep it.)</i>{/if}</span>
+        <input type="password" bind:value={token} placeholder={hasToken ? "••••••••••••••••" : "Paste token"} autocomplete="off" />
+      </label>
+      <div class="row">
+        <button class="primary" onclick={saveAndSync} disabled={!canSave || saving || pandora.syncing}>
+          <Icon name="refresh" size={14} /> {saving || pandora.syncing ? "Connecting…" : "Save & sync"}
+        </button>
+        {#if pandora.error}<span class="err">{pandora.error}</span>{/if}
+        {#if pandora.snapshot && !pandora.error}
+          <span class="muted">{pandora.snapshot.parts.length} parts · {pandora.snapshot.projects.length} BOMs</span>
+        {/if}
+      </div>
+      <details>
+        <summary class="muted">How do I get these?</summary>
+        <ol class="muted">
+          <li>Database URL: <code>turso db show &lt;db-name&gt; --url</code> (the same value as Pandora's <code>DATABASE_URL</code>).</li>
+          <li>Read-only token: <code>turso db tokens create &lt;db-name&gt; --read-only</code></li>
+        </ol>
+        <p class="note">The token is stored only in Forma's local database on this PC. It is sent only to your Turso URL and never shown again.</p>
+      </details>
+    </div>
+  </section>
+
+  <section class="panel card">
+    <div class="card-head">
+      <div class="icon-box"><Icon name="folder" size={18} /></div>
+      <div class="grow">
+        <h2>Data</h2>
+        <p class="muted">Projects, materials, the geometry cache and an automatic backup (taken at every launch). Everything stays on this PC.</p>
+      </div>
+      <button class="sm" onclick={() => openPath(dataDir)} disabled={!dataDir}><Icon name="external" size={13} /> Open folder</button>
+    </div>
+    <code class="path">{dataDir}</code>
+  </section>
+
+  <section class="panel card">
+    <div class="card-head">
+      <div class="icon-box"><Icon name="command" size={18} /></div>
+      <h2 class="grow">Keyboard</h2>
+    </div>
+    <div class="keys">
+      {#each shortcuts as [k, d]}
+        <span class="k">{#each k.split("  ·  ") as part, i}{#if i}<span class="faint"> · </span>{/if}<kbd>{part}</kbd>{/each}</span>
+        <span class="muted">{d}</span>
+      {/each}
+    </div>
+  </section>
+
+  <p class="note">Forma 0.2 · offline-first · all amounts in ₹</p>
 </div>
 
 <style>
   .page {
-    padding: 20px 24px;
-    display: flex;
-    flex-direction: column;
-    gap: 14px;
-    max-width: 640px;
-  }
-  .form label {
+    height: 100%;
+    overflow: auto;
+    padding: 24px;
     display: grid;
-    grid-template-columns: 160px 100px;
+    gap: 16px;
+    align-content: start;
+    max-width: 760px;
+  }
+  .card {
+    padding: 18px;
+    display: grid;
+    gap: 16px;
+  }
+  .card-head {
+    display: flex;
+    gap: 14px;
+    align-items: flex-start;
+  }
+  .card-head p {
+    margin: 3px 0 0;
+  }
+  .icon-box {
+    width: 36px;
+    height: 36px;
+    border-radius: 9px;
+    display: grid;
+    place-items: center;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+  }
+  .form {
+    display: grid;
+    gap: 12px;
+  }
+  label {
+    display: grid;
+    gap: 6px;
+  }
+  label span {
+    font-size: 12px;
+    color: var(--body);
+  }
+  label i {
+    font-style: normal;
+  }
+  input {
+    font-family: var(--mono);
+    font-size: 12.5px;
+  }
+  .err {
+    color: var(--danger);
+  }
+  details summary {
+    cursor: pointer;
+    font-size: 12.5px;
+  }
+  ol {
+    margin: 8px 0;
+    padding-left: 20px;
+    line-height: 1.8;
+    font-size: 12.5px;
+  }
+  code {
+    font-family: var(--mono);
+    font-size: 12px;
+    background: var(--surface-2);
+    padding: 1px 5px;
+    border-radius: 4px;
+    color: var(--ink);
+  }
+  .path {
+    display: block;
+    padding: 8px 10px;
+    color: var(--body);
+    word-break: break-all;
+  }
+  .keys {
+    display: grid;
+    grid-template-columns: 170px 1fr;
+    gap: 8px 16px;
     align-items: center;
-    color: var(--muted);
-  }
-  .kv {
-    margin-top: 8px;
-  }
-  .kv > :nth-child(even) {
-    text-align: left;
   }
 </style>

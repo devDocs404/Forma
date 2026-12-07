@@ -7,10 +7,14 @@ pub struct Mesh {
     pub positions: Vec<f32>,
 }
 
+/// Bump when `MeshStats` gains fields or changes meaning; older cached stats are recomputed.
+pub const STATS_VERSION: u32 = 2;
+
 /// Geometric facts about a mesh. Nothing here is a print estimate.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct MeshStats {
+    pub version: u32,
     pub triangles: u64,
     /// Unique vertex positions.
     pub vertices: u64,
@@ -28,6 +32,51 @@ pub struct MeshStats {
     pub area_down: f64,
     /// Area projected horizontally by side-facing triangles, mm².
     pub area_side: f64,
+    /// Convex hull of the geometry touching the bed (lowest 0.05 mm), used for brim/skirt.
+    pub footprint_perimeter: f64,
+    pub footprint_area: f64,
+}
+
+/// Andrew's monotone chain. Returns the hull counter-clockwise without repeating the first point.
+fn convex_hull(mut pts: Vec<[f64; 2]>) -> Vec<[f64; 2]> {
+    pts.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    pts.dedup();
+    if pts.len() < 3 {
+        return pts;
+    }
+    let turn = |o: [f64; 2], a: [f64; 2], b: [f64; 2]| {
+        (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+    };
+    let mut hull: Vec<[f64; 2]> = Vec::with_capacity(pts.len() * 2);
+    for pass in 0..2 {
+        let start = hull.len();
+        let iter: Box<dyn Iterator<Item = &[f64; 2]>> =
+            if pass == 0 { Box::new(pts.iter()) } else { Box::new(pts.iter().rev()) };
+        for &p in iter {
+            while hull.len() >= start + 2 && turn(hull[hull.len() - 2], hull[hull.len() - 1], p) <= 0.0 {
+                hull.pop();
+            }
+            hull.push(p);
+        }
+        hull.pop(); // last point of each chain is the first of the next
+    }
+    hull
+}
+
+fn polygon_perimeter_area(h: &[[f64; 2]]) -> (f64, f64) {
+    match h.len() {
+        0 | 1 => (0.0, 0.0),
+        2 => (2.0 * ((h[1][0] - h[0][0]).hypot(h[1][1] - h[0][1])), 0.0),
+        n => {
+            let (mut per, mut area2) = (0.0, 0.0);
+            for i in 0..n {
+                let (a, b) = (h[i], h[(i + 1) % n]);
+                per += (b[0] - a[0]).hypot(b[1] - a[1]);
+                area2 += a[0] * b[1] - b[0] * a[1];
+            }
+            (per, area2.abs() / 2.0)
+        }
+    }
 }
 
 impl MeshStats {
@@ -131,8 +180,19 @@ impl Mesh {
             }
         }
 
+        let bed_z = min[2] + 0.05;
+        let bed: Vec<[f64; 2]> = p
+            .chunks_exact(3)
+            .filter(|v| (v[2] as f64) <= bed_z)
+            .map(|v| [v[0] as f64, v[1] as f64])
+            .collect();
+        let (footprint_perimeter, footprint_area) = polygon_perimeter_area(&convex_hull(bed));
+
         let signed = vol6 / 6.0;
         MeshStats {
+            version: STATS_VERSION,
+            footprint_perimeter,
+            footprint_area,
             triangles: (p.len() / 9) as u64,
             vertices: unique.len() as u64,
             bbox_min: min,
@@ -198,5 +258,14 @@ pub(crate) mod tests {
         assert!((s.area_down - 200.0).abs() < 1e-6);
         assert!((s.area_side - 2.0 * (300.0 + 600.0)).abs() < 1e-6);
         assert_eq!(s.size(), [10.0, 20.0, 30.0]);
+        assert!((s.footprint_perimeter - 60.0).abs() < 1e-9);
+        assert!((s.footprint_area - 200.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn hull_ignores_interior_points() {
+        let h = convex_hull(vec![[0.0, 0.0], [4.0, 0.0], [4.0, 3.0], [0.0, 3.0], [2.0, 1.0], [1.0, 2.0]]);
+        assert_eq!(h.len(), 4);
+        assert_eq!(polygon_perimeter_area(&h), (14.0, 12.0));
     }
 }

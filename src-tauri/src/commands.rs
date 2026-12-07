@@ -4,7 +4,9 @@ use forma_core::cache::GeometryCache;
 use forma_core::db::Db;
 use forma_core::estimate::PrintSettings;
 use forma_core::model::{format_of, FileRecord, FileStatus, Material, Project, SUPPORTED_EXTENSIONS};
-use forma_core::summary::{self, Dashboard, ProjectSummary};
+use forma_core::mesh::STATS_VERSION;
+use forma_core::pandora::{self, Snapshot};
+use forma_core::summary::{self, ProjectOverview, ProjectSummary};
 use rayon::prelude::*;
 use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc, Mutex};
@@ -21,11 +23,14 @@ fn with_db<T>(state: &AppState, f: impl FnOnce(&Db) -> forma_core::Result<T>) ->
     f(&db).map_err(err)
 }
 
-// ---------- dashboard & projects ----------
+// ---------- projects ----------
 
 #[tauri::command]
-pub async fn dashboard(state: State<'_, AppState>) -> CmdResult<Dashboard> {
-    with_db(&state, summary::dashboard)
+pub async fn project_overviews(
+    state: State<'_, AppState>,
+    include_archived: bool,
+) -> CmdResult<Vec<ProjectOverview>> {
+    with_db(&state, |db| summary::project_overviews(db, include_archived))
 }
 
 #[tauri::command]
@@ -100,7 +105,7 @@ fn expand_paths(paths: &[String]) -> Vec<PathBuf> {
 }
 
 /// Analyses files on the rayon pool; a single thread writes results and notifies the UI.
-fn spawn_analysis(app: AppHandle, db: Arc<Mutex<Db>>, cache: GeometryCache, jobs: Vec<(i64, PathBuf)>) {
+pub fn spawn_analysis(app: AppHandle, db: Arc<Mutex<Db>>, cache: GeometryCache, jobs: Vec<(i64, PathBuf)>) {
     if jobs.is_empty() {
         return;
     }
@@ -208,6 +213,104 @@ pub async fn get_mesh(state: State<'_, AppState>, file_id: i64) -> CmdResult<Res
     let a = analyze_file(Path::new(&file.path), &state.cache).map_err(err)?;
     with_db(&state, |db| db.set_analysis(file_id, &a))?;
     state.cache.load_mesh_bytes(&a.hash).map(Response::new).map_err(err)
+}
+
+#[tauri::command]
+pub async fn set_slicer_weight(state: State<'_, AppState>, id: i64, grams: Option<f64>) -> CmdResult<()> {
+    with_db(&state, |db| db.set_slicer_weight(id, grams))
+}
+
+#[tauri::command]
+pub async fn link_pandora_project(
+    state: State<'_, AppState>,
+    id: i64,
+    pandora_project_id: Option<i64>,
+) -> CmdResult<Project> {
+    with_db(&state, |db| db.link_pandora_project(id, pandora_project_id))
+}
+
+/// Start-up recovery: re-queue files whose analysis was interrupted or predates
+/// the current stats format.
+pub fn requeue_stale(app: AppHandle, state: &AppState) {
+    let jobs = with_db(state, |db| {
+        Ok(db
+            .list_all_files()?
+            .into_iter()
+            .filter(|f| match f.status {
+                FileStatus::Pending => true,
+                FileStatus::Ready => f.stats.as_ref().is_none_or(|s| s.version < STATS_VERSION),
+                _ => false,
+            })
+            .map(|f| (f.id, PathBuf::from(f.path)))
+            .collect::<Vec<_>>())
+    })
+    .unwrap_or_default();
+    spawn_analysis(app, state.db.clone(), state.cache.clone(), jobs);
+}
+
+// ---------- Pandora (read-only inventory) ----------
+
+const PANDORA_URL: &str = "pandora.url";
+const PANDORA_TOKEN: &str = "pandora.token";
+const PANDORA_SNAPSHOT: &str = "pandora.snapshot";
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PandoraConfig {
+    url: String,
+    has_token: bool,
+}
+
+#[tauri::command]
+pub async fn pandora_config(state: State<'_, AppState>) -> CmdResult<PandoraConfig> {
+    with_db(&state, |db| {
+        Ok(PandoraConfig {
+            url: db.get_setting(PANDORA_URL)?.unwrap_or_default(),
+            has_token: db.get_setting(PANDORA_TOKEN)?.is_some_and(|t| !t.is_empty()),
+        })
+    })
+}
+
+/// Saves the connection. `token: None` keeps the stored token. The token never leaves this machine
+/// except to the database URL, and is never sent back to the UI.
+#[tauri::command]
+pub async fn pandora_save_config(
+    state: State<'_, AppState>,
+    url: String,
+    token: Option<String>,
+) -> CmdResult<()> {
+    with_db(&state, |db| {
+        db.put_setting(PANDORA_URL, url.trim())?;
+        if let Some(t) = token {
+            db.put_setting(PANDORA_TOKEN, t.trim())?;
+        }
+        Ok(())
+    })
+}
+
+/// Last synced inventory, available offline.
+#[tauri::command]
+pub async fn pandora_snapshot(state: State<'_, AppState>) -> CmdResult<Option<Snapshot>> {
+    with_db(&state, |db| {
+        Ok(db.get_setting(PANDORA_SNAPSHOT)?.and_then(|s| serde_json::from_str(&s).ok()))
+    })
+}
+
+#[tauri::command]
+pub async fn pandora_sync(state: State<'_, AppState>) -> CmdResult<Snapshot> {
+    let (url, token) = with_db(&state, |db| {
+        Ok((db.get_setting(PANDORA_URL)?.unwrap_or_default(), db.get_setting(PANDORA_TOKEN)?.unwrap_or_default()))
+    })?;
+    if url.is_empty() || token.is_empty() {
+        return Err("Pandora is not connected yet. Add the database URL and token in Settings.".into());
+    }
+    let snap = tauri::async_runtime::spawn_blocking(move || pandora::fetch_snapshot(&url, &token))
+        .await
+        .map_err(err)?
+        .map_err(err)?;
+    let json = serde_json::to_string(&snap).map_err(err)?;
+    with_db(&state, |db| db.put_setting(PANDORA_SNAPSHOT, &json))?;
+    Ok(snap)
 }
 
 // ---------- materials ----------

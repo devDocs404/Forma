@@ -1,6 +1,9 @@
 # Forma
 
-Lightweight, offline-first 3D model and printing-cost manager. Tauri 2 + Rust core + Svelte/three.js.
+Lightweight, offline-first 3D print cost manager and electronics inventory hub. Tauri 2 + Rust core + Svelte/three.js.
+
+- **Prints:** projects of STL files, a filament estimate tuned against Cura, supplier quotes in ₹ (₹/g per material), slicer-weight overrides and calibration.
+- **Inventory:** read-only view of the Pandora parts inventory (Turso): parts, stock, low stock, BOMs. A print project can link a Pandora BOM, so one build shows printed parts and electronics cost together.
 
 ## Run
 
@@ -29,8 +32,12 @@ Removing a file or project only removes records. Source files are never deleted.
 
 ## Estimation model
 
-`material = min(V, A_side·walls·nozzle + A_up·top·layer + A_down·bottom·layer) + (V − shell)·infill`, times the calibration factor, times density.
-`A_up/A_down/A_side` are projected areas from triangle normals. This is an approximation: it leaves out supports, brim and the infill pattern. The UI labels geometric volume and estimated material separately.
+`material = min(V, A_side·walls·nozzle + A_up·top·layer + A_down·bottom·layer) + (V − shell)·infill + shell·overlap% + brim`, then × calibration × density.
+`A_up/A_down/A_side` are projected areas from triangle normals. The brim is `(P·w + π·w²)·h₀` around the convex hull of the bed footprint. Defaults follow Cura (20 % infill, 2 walls, 4/4 layers, 8 mm brim, 0.3 mm first layer, 3.5 % overlap). Checked against Cura: 4.78 g vs 4.9 g, and 125.7 g vs 125.3 g. A slicer weight entered per model overrides the estimate in quotes.
+
+## Pandora
+
+Settings → Pandora: the Turso URL plus a read-only token (`turso db tokens create <db> --read-only`). One HTTPS request (`/v2/pipeline`) reads parts, supplier links, projects and BOM lines. Reserved and available stock follow Pandora's rules. The last snapshot is kept locally for offline use.
 
 ## Tests and benchmarks
 
@@ -42,8 +49,6 @@ npm run check
 
 Baseline (synthetic sphere, release): 8M triangles / 400 MB takes about 90 ms to hash, 85 ms to parse and 1.0 s for stats. Counting unique vertices accounts for most of that time and is the first thing to optimise.
 
-## Phase 1 status
+## UI
 
-Done: projects (create, rename, archive, delete), STL import (files, folders, drag-drop), parallel background analysis, persistent cache, missing/modified detection (F5), viewer (views, ortho, wireframe, grid, bbox), materials CRUD, per-project print settings, per-file material override, project summary, dashboard, keyboard shortcuts.
-
-Next: cancel/retry for imports, thumbnails, recent files/history, CSV/PDF export, 3MF/OBJ (Phase 3).
+Two sections with sub-tabs: **Prints** (Projects · Materials & rates) and **Inventory** (Parts · BOMs · Low stock). A project has Models · BOM · Cost tabs. Ctrl+K searches everything. The design follows Pandora's Geist language. All amounts are in ₹.

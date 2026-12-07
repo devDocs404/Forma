@@ -60,6 +60,19 @@ INSERT INTO materials (name, kind, color, density, spool_price, is_default) VALU
     ('ASA',   'ASA',   '#d0d0d0', 1.07, 25, 0),
     ('TPU',   'TPU',   '#ff9fb0', 1.21, 30, 0),
     ('Nylon', 'Nylon', '#fff8e0', 1.14, 40, 0);
+"#,
+// v2: supplier rates (₹/g), rupee spool prices, slicer weights, Pandora link, app settings.
+r#"
+ALTER TABLE materials ADD COLUMN supplier_rate REAL NOT NULL DEFAULT 0;
+UPDATE materials SET supplier_rate = CASE name
+    WHEN 'PLA' THEN 5 WHEN 'PETG' THEN 7 WHEN 'ABS' THEN 10 WHEN 'ASA' THEN 12 ELSE 0 END;
+UPDATE materials SET spool_price = CASE name
+    WHEN 'PLA' THEN 1100 WHEN 'PLA+' THEN 1200 WHEN 'PETG' THEN 1250 WHEN 'ABS' THEN 1200
+    WHEN 'ASA' THEN 1800 WHEN 'TPU' THEN 2000 WHEN 'Nylon' THEN 3500 ELSE spool_price END
+WHERE spool_price < 100;
+ALTER TABLE files ADD COLUMN slicer_weight_g REAL;
+ALTER TABLE projects ADD COLUMN pandora_project_id INTEGER;
+CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 "#];
 
 pub struct Db {
@@ -67,11 +80,11 @@ pub struct Db {
 }
 
 const PROJECT_COLS: &str = "p.id, p.name, p.description, p.notes, p.archived, p.material_id, p.settings_json, \
-     p.created_at, p.updated_at, (SELECT COUNT(*) FROM files f WHERE f.project_id = p.id)";
+     p.created_at, p.updated_at, (SELECT COUNT(*) FROM files f WHERE f.project_id = p.id), p.pandora_project_id";
 const FILE_COLS: &str = "id, project_id, path, name, format, size_bytes, mtime_ms, hash, status, error, \
-     stats_json, material_id, added_at, analyzed_at";
+     stats_json, material_id, added_at, analyzed_at, slicer_weight_g";
 const MATERIAL_COLS: &str =
-    "id, name, kind, brand, color, density, spool_weight_g, spool_price, remaining_g, is_default";
+    "id, name, kind, brand, color, density, spool_weight_g, spool_price, remaining_g, is_default, supplier_rate";
 
 fn project_from_row(r: &Row) -> rusqlite::Result<Project> {
     let settings: String = r.get(6)?;
@@ -86,6 +99,7 @@ fn project_from_row(r: &Row) -> rusqlite::Result<Project> {
         created_at: r.get(7)?,
         updated_at: r.get(8)?,
         file_count: r.get(9)?,
+        pandora_project_id: r.get(10)?,
     })
 }
 
@@ -107,6 +121,7 @@ fn file_from_row(r: &Row) -> rusqlite::Result<FileRecord> {
         material_id: r.get(11)?,
         added_at: r.get(12)?,
         analyzed_at: r.get(13)?,
+        slicer_weight_g: r.get(14)?,
     })
 }
 
@@ -122,6 +137,7 @@ fn material_from_row(r: &Row) -> rusqlite::Result<Material> {
         spool_price: r.get(7)?,
         remaining_g: r.get(8)?,
         is_default: r.get(9)?,
+        supplier_rate: r.get(10)?,
     })
 }
 
@@ -160,13 +176,14 @@ impl Db {
         Ok(())
     }
 
-    /// Consistent snapshot of the database, for backups.
-    pub fn backup_to(&self, dest: &Path) -> Result<()> {
+    /// Consistent copy of an existing database file, taken without running migrations,
+    /// so the backup is always the last state the previous version left behind.
+    pub fn backup_file(src: &Path, dest: &Path) -> Result<()> {
+        let conn = Connection::open(src)?;
         if dest.exists() {
             std::fs::remove_file(dest)?;
         }
-        self.conn
-            .execute("VACUUM INTO ?1", params![dest.to_string_lossy()])?;
+        conn.execute("VACUUM INTO ?1", params![dest.to_string_lossy()])?;
         Ok(())
     }
 
@@ -326,6 +343,46 @@ impl Db {
         Ok(())
     }
 
+    pub fn set_slicer_weight(&self, id: i64, grams: Option<f64>) -> Result<()> {
+        let grams = grams.filter(|g| g.is_finite() && *g > 0.0);
+        self.conn
+            .execute("UPDATE files SET slicer_weight_g = ?2 WHERE id = ?1", params![id, grams])?;
+        Ok(())
+    }
+
+    /// Every file record, for start-up recovery (interrupted or out-of-date analyses).
+    pub fn list_all_files(&self) -> Result<Vec<FileRecord>> {
+        let mut st = self.conn.prepare(&format!("SELECT {FILE_COLS} FROM files"))?;
+        let rows = st.query_map([], file_from_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn link_pandora_project(&self, id: i64, pandora_project_id: Option<i64>) -> Result<Project> {
+        self.conn.execute(
+            "UPDATE projects SET pandora_project_id = ?2, updated_at = ?3 WHERE id = ?1",
+            params![id, pandora_project_id, now_ms()],
+        )?;
+        self.get_project(id)
+    }
+
+    // ---------- app settings ----------
+
+    pub fn get_setting(&self, key: &str) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row("SELECT value FROM app_settings WHERE key = ?1", [key], |r| r.get(0))
+            .optional()?)
+    }
+
+    pub fn put_setting(&self, key: &str, value: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO app_settings (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![key, value],
+        )?;
+        Ok(())
+    }
+
     // ---------- materials ----------
 
     pub fn list_materials(&self) -> Result<Vec<Material>> {
@@ -351,17 +408,17 @@ impl Db {
     pub fn save_material(&self, m: &Material) -> Result<Material> {
         let id = if m.id == 0 {
             self.conn.execute(
-                "INSERT INTO materials (name, kind, brand, color, density, spool_weight_g, spool_price, remaining_g)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                params![m.name, m.kind, m.brand, m.color, m.density, m.spool_weight_g, m.spool_price, m.remaining_g],
+                "INSERT INTO materials (name, kind, brand, color, density, spool_weight_g, spool_price, remaining_g, supplier_rate)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![m.name, m.kind, m.brand, m.color, m.density, m.spool_weight_g, m.spool_price, m.remaining_g, m.supplier_rate],
             )?;
             self.conn.last_insert_rowid()
         } else {
             self.conn.execute(
                 "UPDATE materials SET name = ?2, kind = ?3, brand = ?4, color = ?5, density = ?6,
-                     spool_weight_g = ?7, spool_price = ?8, remaining_g = ?9
+                     spool_weight_g = ?7, spool_price = ?8, remaining_g = ?9, supplier_rate = ?10
                  WHERE id = ?1",
-                params![m.id, m.name, m.kind, m.brand, m.color, m.density, m.spool_weight_g, m.spool_price, m.remaining_g],
+                params![m.id, m.name, m.kind, m.brand, m.color, m.density, m.spool_weight_g, m.spool_price, m.remaining_g, m.supplier_rate],
             )?;
             m.id
         };
@@ -398,7 +455,10 @@ mod tests {
     fn project_file_lifecycle() {
         let db = Db::open_in_memory().unwrap();
         assert_eq!(db.list_materials().unwrap().len(), 7);
-        assert_eq!(db.default_material().unwrap().unwrap().name, "PLA");
+        let pla = db.default_material().unwrap().unwrap();
+        assert_eq!(pla.name, "PLA");
+        assert_eq!(pla.supplier_rate, 5.0);
+        assert_eq!(pla.spool_price, 1100.0);
 
         let p = db.create_project("Bracket").unwrap();
         assert!(p.material_id.is_some());

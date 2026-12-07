@@ -3,7 +3,7 @@ use forma_core::analysis::{analyze_file, file_fingerprint};
 use forma_core::cache::GeometryCache;
 use forma_core::db::Db;
 use forma_core::estimate::PrintSettings;
-use forma_core::model::{format_of, FileRecord, FileStatus, Material, Project, SUPPORTED_EXTENSIONS};
+use forma_core::model::{is_cad, is_importable, FileRecord, FileStatus, Material, Project};
 use forma_core::mesh::STATS_VERSION;
 use forma_core::pandora::{self, BomOp, Snapshot};
 use forma_core::slicer::{self, Assignment, SlicerReport};
@@ -88,7 +88,7 @@ fn expand_paths(paths: &[String]) -> Vec<PathBuf> {
             let p = e.path();
             if p.is_dir() {
                 walk(&p, out);
-            } else if SUPPORTED_EXTENSIONS.contains(&format_of(&p).as_str()) {
+            } else if is_importable(&p) {
                 out.push(p);
             }
         }
@@ -153,9 +153,27 @@ pub async fn import_paths(
         }
         Ok(added)
     })?;
-    let jobs = added.iter().map(|r| (r.id, PathBuf::from(&r.path))).collect();
+    // CAD files only need their fingerprint; everything else is analysed.
+    let mut jobs = Vec::new();
+    let mut out = Vec::with_capacity(added.len());
+    for rec in added {
+        let path = PathBuf::from(&rec.path);
+        if is_cad(&path) {
+            let rec = with_db(&state, |db| {
+                match file_fingerprint(&path) {
+                    Ok((size, mtime)) => db.set_cad_ready(rec.id, size, mtime)?,
+                    Err(_) => db.set_status(rec.id, FileStatus::Missing, Some("source file not found"))?,
+                }
+                db.get_file(rec.id)
+            })?;
+            out.push(rec);
+        } else {
+            jobs.push((rec.id, path));
+            out.push(rec);
+        }
+    }
     spawn_analysis(app, state.db.clone(), state.cache.clone(), jobs);
-    Ok(added)
+    Ok(out)
 }
 
 /// Removes project associations. Never deletes files on disk.
@@ -185,6 +203,11 @@ pub async fn check_files(app: AppHandle, state: State<'_, AppState>, project_id:
                 Err(_) => {
                     if f.status != FileStatus::Missing {
                         db.set_status(f.id, FileStatus::Missing, Some("source file not found"))?;
+                    }
+                }
+                Ok((size, mtime)) if is_cad(&path) => {
+                    if f.status != FileStatus::Ready || size != f.size_bytes || mtime != f.mtime_ms {
+                        db.set_cad_ready(f.id, size, mtime)?;
                     }
                 }
                 Ok((size, mtime)) => {
@@ -327,10 +350,24 @@ pub async fn link_pandora_project(
 /// Start-up recovery: re-queue files whose analysis was interrupted or predates
 /// the current stats format.
 pub fn requeue_stale(app: AppHandle, state: &AppState) {
+    // CAD files left pending (app closed mid-import) only need their fingerprint.
+    let _ = with_db(state, |db| {
+        for f in db.list_all_files()? {
+            let path = PathBuf::from(&f.path);
+            if f.status == FileStatus::Pending && is_cad(&path) {
+                match file_fingerprint(&path) {
+                    Ok((size, mtime)) => db.set_cad_ready(f.id, size, mtime)?,
+                    Err(_) => db.set_status(f.id, FileStatus::Missing, Some("source file not found"))?,
+                }
+            }
+        }
+        Ok(())
+    });
     let jobs = with_db(state, |db| {
         Ok(db
             .list_all_files()?
             .into_iter()
+            .filter(|f| !is_cad(Path::new(&f.path)))
             .filter(|f| match f.status {
                 FileStatus::Pending => true,
                 FileStatus::Ready => f.stats.as_ref().is_none_or(|s| s.version < STATS_VERSION),
@@ -341,6 +378,20 @@ pub fn requeue_stale(app: AppHandle, state: &AppState) {
     })
     .unwrap_or_default();
     spawn_analysis(app, state.db.clone(), state.cache.clone(), jobs);
+}
+
+/// Opens a project file in the program Windows associates with it (the CAD modeller,
+/// slicer or viewer). Takes a file id, so only files in a project can be opened.
+#[tauri::command]
+pub async fn open_file_external(app: AppHandle, state: State<'_, AppState>, file_id: i64) -> CmdResult<()> {
+    use tauri_plugin_opener::OpenerExt;
+    let file = with_db(&state, |db| db.get_file(file_id))?;
+    if !Path::new(&file.path).exists() {
+        return Err(format!("{} is missing", file.path));
+    }
+    app.opener()
+        .open_path(&file.path, None::<&str>)
+        .map_err(|e| format!("No program is set to open .{} files: {e}", file.format))
 }
 
 // ---------- Pandora (inventory + BOM editing) ----------

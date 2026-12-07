@@ -3,7 +3,8 @@
 #   npm run release -- 0.2.0      (bumps every version, commits, tags v0.2.0)
 #   git push --follow-tags        (starts this workflow)
 #
-# Then open the draft release on GitHub, check it and press Publish.
+# Then open the draft release on GitHub, check it and press Publish. Once published,
+# installed copies of Forma see the update (they read latest.json from the latest release).
 # It can also be started by hand from the Actions tab ("Run workflow").
 name: Release
 
@@ -55,6 +56,9 @@ jobs:
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Signs the update bundles; tauri-action then uploads latest.json for the in-app updater.
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
         with:
           tagName: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'v__VERSION__' }}
           releaseName: Forma v__VERSION__
@@ -67,3 +71,5 @@ jobs:
             Windows may say "unknown publisher" because the installer isn't code-signed: choose More info → Run anyway.
           releaseDraft: true
           prerelease: false
+          # Update bundles (+ latest.json) are built only here, where the signing key exists.
+          args: '--config {"bundle":{"createUpdaterArtifacts":true}}'

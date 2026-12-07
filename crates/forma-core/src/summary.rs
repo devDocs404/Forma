@@ -78,11 +78,25 @@ pub struct ProjectSummary {
 }
 
 fn summarize(project: Project, records: Vec<FileRecord>, materials: &HashMap<i64, Material>) -> ProjectSummary {
-    let mut t = Totals { files: records.len(), ..Default::default() };
+    let mut t = Totals::default();
     let mut by_mat: HashMap<Option<i64>, MaterialTotal> = HashMap::new();
     let mut files = Vec::with_capacity(records.len());
 
     for file in records {
+        // CAD source files are listed, but never weighed, priced or counted as models.
+        if crate::model::is_cad(std::path::Path::new(&file.path)) {
+            files.push(FileSummary {
+                file,
+                effective_material_id: None,
+                estimate: None,
+                weight_g: None,
+                weight_source: None,
+                filament_cost: None,
+                supplier_cost: None,
+            });
+            continue;
+        }
+        t.files += 1;
         match file.status {
             FileStatus::Ready => t.analyzed += 1,
             FileStatus::Pending => t.pending += 1,
@@ -184,6 +198,26 @@ mod tests {
     use crate::analysis::Analysis;
     use crate::mesh::tests::cube;
     use std::path::Path;
+
+    #[test]
+    fn cad_files_are_listed_but_not_counted() {
+        let db = Db::open_in_memory().unwrap();
+        let p = db.create_project("P").unwrap();
+        let m = db.add_file(p.id, Path::new("a.stl")).unwrap().unwrap();
+        db.set_analysis(m.id, &Analysis { hash: "h".into(), stats: cube(10.0, 10.0, 10.0).stats(), size_bytes: 1, mtime_ms: 1 })
+            .unwrap();
+        for name in ["case.step", "case.3mf", "lid.scad"] {
+            let f = db.add_file(p.id, Path::new(name)).unwrap().unwrap();
+            db.set_cad_ready(f.id, 10, 1).unwrap();
+        }
+        let s = project_summary(&db, p.id).unwrap();
+        assert_eq!(s.files.len(), 4);
+        assert_eq!(s.totals.files, 1);
+        assert_eq!(s.totals.analyzed, 1);
+        assert_eq!(s.by_material.iter().map(|m| m.files).sum::<usize>(), 1);
+        assert!(crate::model::is_cad(Path::new("x.STEP")));
+        assert!(!crate::model::is_cad(Path::new("plate.gcode.3mf")));
+    }
 
     #[test]
     fn supplier_quote_prefers_slicer_weight() {

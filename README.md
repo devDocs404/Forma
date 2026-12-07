@@ -27,6 +27,21 @@ git push --follow-tags     # builds on GitHub and creates a draft release with t
 
 Open the draft release on GitHub, check it, and publish. The workflow type-checks the UI and runs the core tests first, and fails if the tag and the file versions disagree. It can also be started by hand from the Actions tab.
 
+### In-app updates
+
+Installed copies check `https://github.com/devDocs404/Forma/releases/latest/download/latest.json` a few seconds after start-up (and from Settings → Updates), then download, verify and install the update and restart. This needs:
+
+- the repository (or at least its releases) to be **public**, so the app can download without signing in;
+- the GitHub secret `TAURI_SIGNING_PRIVATE_KEY`, holding the private key from `C:\Users\shaik\.tauri\forma-updater.key`. CI signs the update bundles with it and uploads `latest.json` to the release. The matching public key is in `src-tauri/tauri.conf.json`.
+
+**Back up `forma-updater.key`.** Installed copies only accept updates signed with it. If it's lost, every user has to reinstall by hand once.
+
+Signing is switched on only in CI (`--config` in the workflow), so a local `npx tauri build` needs no key.
+
+## CAD files
+
+STEP, 3MF, SCAD, IGES, F3D and FCStd files can be added to a project like STL files. They're listed under **CAD files** above the models, aren't analysed or priced, and **Open in CAD** opens them in the program Windows associates with the file type. A sliced `.gcode.3mf` is still treated as a slicer file.
+
 ## Slicer files and quotes
 
 Drop G-code or a sliced 3MF onto a project (or use **Slicer files**, or the layers button on a model row). Forma reads:

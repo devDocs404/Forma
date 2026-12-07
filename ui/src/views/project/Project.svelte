@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { CAD_EXTENSIONS, isCad } from "../../lib/cad";
   import { onMount } from "svelte";
   import { open } from "@tauri-apps/plugin-dialog";
   import { getCurrentWebview } from "@tauri-apps/api/webview";
@@ -62,7 +63,7 @@
   /** Reads slicer files; with `target`, all of them go to that model. */
   async function loadSlicer(paths: string[], target?: FileSummary) {
     if (!summary || !paths.length) return;
-    unmatched = await loadSlicerFiles(id, paths, summary.files, target);
+    unmatched = await loadSlicerFiles(id, paths, summary.files.filter((f) => !isCad(f)), target);
     refresh();
   }
 
@@ -89,7 +90,14 @@
   }
 
   async function importFiles() {
-    const r = await open({ multiple: true, filters: [{ name: "3D models", extensions: ["stl"] }] });
+    const r = await open({
+      multiple: true,
+      filters: [
+        { name: "Models and CAD files", extensions: ["stl", ...CAD_EXTENSIONS] },
+        { name: "STL models", extensions: ["stl"] },
+        { name: "CAD files (STEP, 3MF, SCAD…)", extensions: CAD_EXTENSIONS },
+      ],
+    });
     if (r) importPaths(Array.isArray(r) ? r : [r]);
   }
 
@@ -177,7 +185,7 @@
         <button class="ghost sm" onclick={() => pickSlicerFiles()} title="Read weight and print time from Cura, PrusaSlicer, OrcaSlicer or Bambu G-code / sliced 3MF">
           <Icon name="layers" size={14} /> Slicer files
         </button>
-        <button class="sm" onclick={importFiles} title="Ctrl+O"><Icon name="upload" size={14} /> Import STL</button>
+        <button class="sm" onclick={importFiles} title="Ctrl+O"><Icon name="upload" size={14} /> Import</button>
       {/if}
       <button class="sm" class:active={showSettings} onclick={() => (showSettings = !showSettings)}>
         <Icon name="sliders" size={14} /> Print settings
@@ -203,7 +211,7 @@
     {#if unmatched.length && summary}
       <SlicerAssign
         items={unmatched}
-        files={summary.files}
+        files={summary.files.filter((f) => !isCad(f))}
         onclose={(changed) => {
           unmatched = [];
           if (changed) refresh();

@@ -358,6 +358,16 @@ impl Db {
         Ok(())
     }
 
+    /// CAD files aren't analysed: record their fingerprint and mark them ready.
+    pub fn set_cad_ready(&self, id: i64, size_bytes: i64, mtime_ms: i64) -> Result<()> {
+        self.conn.execute(
+            "UPDATE files SET status = 'ready', error = NULL, size_bytes = ?2, mtime_ms = ?3, analyzed_at = ?4
+             WHERE id = ?1",
+            params![id, size_bytes, mtime_ms, now_ms()],
+        )?;
+        Ok(())
+    }
+
     /// Removes project associations only.
     pub fn remove_files(&self, ids: &[i64]) -> Result<()> {
         let mut st = self.conn.prepare("DELETE FROM files WHERE id = ?1")?;

@@ -30,6 +30,8 @@ pub fn run() {
                 let _ = w.set_focus();
             }
         }))
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
@@ -77,6 +79,7 @@ pub fn run() {
             commands::project_summary,
             commands::import_paths,
             commands::remove_files,
+            commands::open_file_external,
             commands::set_file_material,
             commands::set_slicer_weight,
             commands::link_pandora_project,

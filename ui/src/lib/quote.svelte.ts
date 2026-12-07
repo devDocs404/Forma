@@ -106,7 +106,7 @@ export function computeQuote(summary: ProjectSummary, q: QuoteSettings, bom: Bom
       amount: machine * units,
     });
   } else {
-    lines.push({ label: "3D-printed parts", detail: `${summary.files.length} parts · ${t.weightG.toFixed(1)} g per unit`, amount: prints * units });
+    lines.push({ label: "3D-printed parts", detail: `${summary.totals.files} parts · ${t.weightG.toFixed(1)} g per unit`, amount: prints * units });
   }
   if (electronics > 0 && bom) lines.push({ label: "Electronics", detail: `${bom.rows.length} BOM lines`, amount: electronics * units });
   if (labour > 0) lines.push({ label: "Assembly & finishing", detail: `₹${labour} per unit`, amount: labour * units });

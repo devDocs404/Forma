@@ -8,6 +8,7 @@
   import Icon from "../../lib/ui/Icon.svelte";
   import Viewer from "../../lib/Viewer.svelte";
   import { wallCheck } from "../../lib/walls";
+  import { isCad, openExternal } from "../../lib/cad";
 
   let {
     summary,
@@ -43,8 +44,27 @@
           ? (f.supplierCost ?? -1)
           : (f.estimate?.geometricVolumeMm3 ?? -1);
 
+  // CAD source files sit in their own list above the models and never mix with them.
+  const models = $derived(summary.files.filter((f) => !isCad(f)));
+  const cadFiles = $derived(
+    summary.files.filter((f) => isCad(f) && matches(f.name, query)).sort((a, b) => a.name.localeCompare(b.name)),
+  );
+  let cadOpen = $state(true);
+
+  async function removeCad(f: FileSummary) {
+    const ok = await confirmDialog({
+      title: `Remove ${f.name} from this project?`,
+      message: "Only the project link is removed. The file stays on disk.",
+      confirmLabel: "Remove",
+      danger: true,
+    });
+    if (!ok) return;
+    await api.removeFiles([f.id]);
+    refresh();
+  }
+
   const rows = $derived.by(() => {
-    const list = summary.files.filter((f) => matches(f.name, query));
+    const list = models.filter((f) => matches(f.name, query));
     const dir = sortAsc ? 1 : -1;
     return list.sort((a, b) => {
       const va = value(a, sortKey),
@@ -56,10 +76,10 @@
   // Auto-focus the first model so the viewer is never empty.
   $effect(() => {
     if (focused == null && rows.length) focused = rows[0].id;
-    if (focused != null && !summary.files.some((f) => f.id === focused)) focused = rows[0]?.id ?? null;
+    if (focused != null && !models.some((f) => f.id === focused)) focused = rows[0]?.id ?? null;
   });
 
-  const current = $derived(summary.files.find((f) => f.id === focused) ?? null);
+  const current = $derived(models.find((f) => f.id === focused) ?? null);
   const currentMaterial = $derived(materialById(current?.effectiveMaterialId));
   const t = $derived(summary.totals);
 
@@ -153,10 +173,13 @@
 {#if summary.files.length === 0}
   <div class="empty fade-in">
     <div class="icon-wrap"><Icon name="upload" size={20} /></div>
-    <h2>Drop STL files here</h2>
-    <p>Drag files or folders onto the window, or pick them. They're analysed in the background, and you can keep working while that runs.</p>
+    <h2>Drop STL or CAD files here</h2>
+    <p>
+      Drag files or folders onto the window, or pick them. STL models are analysed in the background. STEP, 3MF and
+      SCAD files are kept as CAD files, listed above the models and opened in your CAD app.
+    </p>
     <div class="row">
-      <button class="primary" onclick={onImport}><Icon name="upload" size={14} /> Import STL</button>
+      <button class="primary" onclick={onImport}><Icon name="upload" size={14} /> Import</button>
       <kbd>Ctrl O</kbd>
     </div>
   </div>
@@ -174,6 +197,37 @@
           <button class="sm danger" onclick={removeSelected}><Icon name="trash" size={13} /> Remove</button>
         {/if}
       </div>
+
+      {#if cadFiles.length}
+        <div class="cad">
+          <button class="cad-head ghost" onclick={() => (cadOpen = !cadOpen)} aria-expanded={cadOpen}>
+            <span class="chev" class:open={cadOpen}><Icon name="chevronRight" size={13} /></span>
+            CAD files <span class="count">{cadFiles.length}</span>
+            <span class="faint hint">Design sources. Not analysed or priced.</span>
+          </button>
+          {#if cadOpen}
+            <ul>
+              {#each cadFiles as f (f.id)}
+                <li>
+                  <span class="fmt">{f.format.toUpperCase()}</span>
+                  <div class="cell">
+                    <span class="truncate fname" title={f.path}>{f.name}</span>
+                    <span class="sub faint">
+                      {#if f.status === "missing"}<span class="badge danger">Missing source</span>
+                      {:else}{bytes(f.sizeBytes)}{/if}
+                    </span>
+                  </div>
+                  <button class="sm" onclick={() => openExternal(f.id)} disabled={f.status === "missing"} title="Open in the app Windows uses for .{f.format} files">
+                    <Icon name="external" size={13} /> Open in CAD
+                  </button>
+                  <button class="sm icon ghost" onclick={() => revealItemInDir(f.path)} title="Show in folder" aria-label="Show in folder"><Icon name="folder" size={14} /></button>
+                  <button class="sm icon ghost" onclick={() => removeCad(f)} title="Remove from project" aria-label="Remove from project"><Icon name="x" size={14} /></button>
+                </li>
+              {/each}
+            </ul>
+          {/if}
+        </div>
+      {/if}
 
       <div class="table" bind:this={tableEl}>
         <table>
@@ -290,9 +344,14 @@
         <div class="details fade-in">
           <div>
             <h2 class="truncate" title={current.name}>{current.name}</h2>
-            <button class="path ghost sm" title="Show in folder" onclick={() => revealItemInDir(current.path)}>
-              <Icon name="folder" size={12} /><span class="truncate">{current.path}</span>
-            </button>
+            <div class="path-row">
+              <button class="path ghost sm" title="Show in folder" onclick={() => revealItemInDir(current.path)}>
+                <Icon name="folder" size={12} /><span class="truncate">{current.path}</span>
+              </button>
+              <button class="sm ghost open-btn" onclick={() => openExternal(current.id)} title="Open in the app Windows uses for .{current.format} files">
+                <Icon name="external" size={12} /> Open
+              </button>
+            </div>
           </div>
 
           {#if current.error}<p class="err">{current.error}</p>{/if}
@@ -391,9 +450,90 @@
   }
   .list {
     display: grid;
-    grid-template-rows: auto 1fr auto;
+    grid-template-rows: auto auto 1fr auto;
     min-width: 0;
     min-height: 0;
+  }
+  .cad {
+    border-top: 1px solid var(--border);
+    max-height: 40vh;
+    overflow: auto;
+  }
+  .cad-head {
+    width: 100%;
+    justify-content: flex-start;
+    gap: 8px;
+    border-radius: 0;
+    padding: 8px 12px;
+    font-size: 12px;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--body);
+  }
+  .cad-head .hint {
+    text-transform: none;
+    letter-spacing: 0;
+    font-weight: 400;
+    margin-left: 4px;
+  }
+  .chev {
+    display: inline-flex;
+    transition: transform 0.12s;
+  }
+  .chev.open {
+    transform: rotate(90deg);
+  }
+  .count {
+    font-family: var(--mono);
+    font-size: 11px;
+    padding: 0 6px;
+    border-radius: 10px;
+    background: var(--surface-2);
+  }
+  .cad ul {
+    list-style: none;
+    margin: 0;
+    padding: 0 0 6px;
+  }
+  .cad li {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 6px 12px 6px 14px;
+    min-width: 0;
+  }
+  .cad li:hover {
+    background: var(--surface);
+  }
+  .cad .cell {
+    flex: 1;
+    min-width: 0;
+    display: grid;
+  }
+  .fmt {
+    font-family: var(--mono);
+    font-size: 10.5px;
+    font-weight: 600;
+    width: 44px;
+    text-align: center;
+    padding: 3px 0;
+    border-radius: 4px;
+    background: var(--surface-2);
+    color: var(--body);
+    flex: none;
+  }
+  .path-row {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+  }
+  .path-row .path {
+    flex: 1;
+  }
+  .open-btn {
+    flex: none;
+    margin-top: 2px;
   }
   .list-tools {
     display: flex;

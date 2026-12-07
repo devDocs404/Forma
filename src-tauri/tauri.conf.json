@@ -26,13 +26,28 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["nsis", "msi"],
+    "targets": [
+      "nsis",
+      "msi"
+    ],
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
       "icons/128x128@2x.png",
       "icons/icon.icns",
       "icons/icon.ico"
-    ]
+    ],
+    "createUpdaterArtifacts": false
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDE5MjdFRkI4MjgwNkQ1RTQKUldUazFRWW91TzhuR1ZwMU5hOTdzejlSaExMbmhMVTZyT1JETmQ5ZzlSTFAxUm9GTUhwa2lCdnYK",
+      "endpoints": [
+        "https://github.com/devDocs404/Forma/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
   }
 }

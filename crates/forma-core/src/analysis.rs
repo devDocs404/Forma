@@ -74,7 +74,7 @@ mod tests {
     fn planned_format_is_reported() {
         let dir = tempfile::tempdir().unwrap();
         let cache = GeometryCache::new(dir.path()).unwrap();
-        let err = analyze_file(&dir.path().join("x.3mf"), &cache).unwrap_err();
+        let err = analyze_file(&dir.path().join("x.obj"), &cache).unwrap_err();
         assert!(err.to_string().contains("planned"));
     }
 }

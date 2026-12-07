@@ -5,6 +5,7 @@
   import { ago } from "../lib/format";
   import { loadPandora, pandora, syncPandora, toast } from "../lib/stores.svelte";
   import Icon from "../lib/ui/Icon.svelte";
+  import { checkForUpdate, installUpdate, updater } from "../lib/updater.svelte";
 
   let url = $state(pandora.config?.url ?? "");
   let token = $state("");
@@ -38,7 +39,7 @@
     ["Ctrl 1  ·  Ctrl 2", "Prints  ·  Inventory"],
     ["Alt ←  ·  Alt →", "Back  ·  Forward (mouse side buttons too)"],
     ["Ctrl N", "New print project"],
-    ["Ctrl O", "Import STL files (in a project)"],
+    ["Ctrl O", "Import STL or CAD files (in a project)"],
     ["1 · 2 · 3", "Models · BOM · Cost tabs (in a project)"],
     ["↑ ↓", "Move through models or parts"],
     ["Ctrl F", "Filter the current list"],
@@ -112,6 +113,30 @@
 
   <section class="panel card">
     <div class="card-head">
+      <div class="icon-box"><Icon name="refresh" size={18} /></div>
+      <div class="grow">
+        <h2>Updates</h2>
+        <p class="muted">
+          Forma {updater.current ? `v${updater.current}` : ""}.
+          {#if updater.phase === "checking"}Checking…
+          {:else if updater.phase === "none"}You're on the latest version.
+          {:else if updater.phase === "available"}Version {updater.version} is available.
+          {:else if updater.phase === "downloading"}Downloading v{updater.version}… {Math.round(updater.progress * 100)}%
+          {:else if updater.phase === "installing"}Installing, Forma will restart…
+          {:else if updater.phase === "error"}<span class="err-text">Couldn't check: {updater.error}</span>
+          {:else}Checked automatically when Forma starts.{/if}
+        </p>
+      </div>
+      {#if updater.phase === "available"}
+        <button class="sm primary" onclick={installUpdate}><Icon name="upload" size={13} /> Install v{updater.version}</button>
+      {:else}
+        <button class="sm" onclick={() => checkForUpdate()} disabled={updater.phase === "checking" || updater.phase === "downloading" || updater.phase === "installing"}>Check for updates</button>
+      {/if}
+    </div>
+  </section>
+
+  <section class="panel card">
+    <div class="card-head">
       <div class="icon-box"><Icon name="command" size={18} /></div>
       <h2 class="grow">Keyboard</h2>
     </div>
@@ -127,6 +152,9 @@
 </div>
 
 <style>
+  .err-text {
+    color: var(--danger);
+  }
   .page {
     height: 100%;
     overflow: auto;

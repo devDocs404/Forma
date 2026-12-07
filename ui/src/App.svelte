@@ -16,6 +16,7 @@
     syncPandora,
     type Route,
   } from "./lib/stores.svelte";
+  import { checkForUpdate, installUpdate, updater } from "./lib/updater.svelte";
   import CommandPalette from "./lib/ui/CommandPalette.svelte";
   import Icon from "./lib/ui/Icon.svelte";
   import Overlays from "./lib/ui/Overlays.svelte";
@@ -35,6 +36,8 @@
   onMount(() => {
     loadMaterials();
     loadQuoteDefaults();
+    // Quiet update check a few seconds after start-up (silent when offline).
+    setTimeout(() => checkForUpdate({ quiet: true }), 4000);
     loadPandora().then(() => {
       if (isPandoraConnected()) syncPandora({ quiet: true });
     });
@@ -122,6 +125,19 @@
     </nav>
 
     <div class="grow"></div>
+
+    {#if updater.phase === "available" && !updater.dismissed}
+      <span class="update">
+        <button class="sm primary" onclick={installUpdate} title={updater.notes ?? ""}>
+          <Icon name="upload" size={13} /> Update to v{updater.version}
+        </button>
+        <button class="sm icon ghost" onclick={() => (updater.dismissed = true)} title="Later" aria-label="Dismiss update"><Icon name="x" size={13} /></button>
+      </span>
+    {:else if updater.phase === "downloading" || updater.phase === "installing"}
+      <span class="update muted">
+        {updater.phase === "installing" ? "Installing…" : `Downloading update ${Math.round(updater.progress * 100)}%`}
+      </span>
+    {/if}
 
     <button class="search-btn" onclick={() => (palette.open = true)}>
       <Icon name="search" size={14} />
@@ -250,6 +266,13 @@
     height: 6px;
     border-radius: 50%;
     background: var(--warn);
+  }
+  .update {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    margin-right: 6px;
+    font-size: 12.5px;
   }
   .search-btn {
     width: 240px;

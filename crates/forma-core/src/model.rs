@@ -108,8 +108,22 @@ impl Material {
 
 /// Formats Forma can import now.
 pub const SUPPORTED_EXTENSIONS: &[&str] = &["stl"];
+/// CAD / design source files: kept with the project and opened in the CAD app,
+/// but not analysed or priced. A sliced `.gcode.3mf` is a slicer file, not CAD.
+pub const CAD_EXTENSIONS: &[&str] = &["step", "stp", "3mf", "scad", "iges", "igs", "f3d", "fcstd"];
 /// Formats recognised but planned for later phases.
-pub const PLANNED_EXTENSIONS: &[&str] = &["3mf", "obj", "step", "stp", "iges", "igs", "amf", "ply"];
+pub const PLANNED_EXTENSIONS: &[&str] = &["obj", "amf", "ply"];
+
+/// True for CAD source files (see [`CAD_EXTENSIONS`]).
+pub fn is_cad(path: &Path) -> bool {
+    let name = path.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    CAD_EXTENSIONS.contains(&format_of(path).as_str()) && !name.ends_with(".gcode.3mf")
+}
+
+/// True for anything Forma imports: printable models and CAD files.
+pub fn is_importable(path: &Path) -> bool {
+    SUPPORTED_EXTENSIONS.contains(&format_of(path).as_str()) || is_cad(path)
+}
 
 pub fn format_of(path: &Path) -> String {
     path.extension()

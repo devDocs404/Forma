@@ -1,9 +1,10 @@
 <script lang="ts">
   import { api, type ProjectOverview } from "../../lib/api";
   import { computeBom } from "../../lib/bom";
-  import BomTable from "../../lib/BomTable.svelte";
-  import { ago, matches, money } from "../../lib/format";
-  import { go, pandora } from "../../lib/stores.svelte";
+  import BomEditor from "../../lib/BomEditor.svelte";
+  import BomImport from "../../lib/BomImport.svelte";
+  import { matches, money } from "../../lib/format";
+  import { editBom, go, pandora, promptDialog } from "../../lib/stores.svelte";
   import Icon from "../../lib/ui/Icon.svelte";
   import Connect from "./Connect.svelte";
 
@@ -11,7 +12,7 @@
 
   let query = $state("");
   let status = $state<"all" | "planned" | "built">("all");
-  let units = $state(1);
+  let importing = $state(false);
   let printProjects = $state<ProjectOverview[]>([]);
   api.projectOverviews(true).then((p) => (printProjects = p));
 
@@ -21,13 +22,14 @@
       .map((p) => ({ p, bom: computeBom(p, pandora.snapshot!) })),
   );
   const current = $derived(pandora.snapshot?.projects.find((p) => p.id === id) ?? list[0]?.p ?? null);
-  const bom = $derived(current && pandora.snapshot ? computeBom(current, pandora.snapshot, units) : null);
   const linkedPrints = $derived(printProjects.filter((o) => o.project.pandoraProjectId === current?.id));
 
-  $effect(() => {
-    id;
-    units = 1;
-  });
+  async function create() {
+    const name = await promptDialog({ title: "New BOM", message: "Saved to Pandora as a planned project.", placeholder: "e.g. Sensor hub v0.2", confirmLabel: "Create" });
+    if (!name?.trim()) return;
+    const newId = await editBom({ op: "createProject", name: name.trim(), notes: null }, `Created ${name.trim()}`);
+    if (newId != null) go({ view: "boms", id: newId });
+  }
 </script>
 
 {#if !pandora.snapshot}
@@ -36,6 +38,10 @@
   <div class="layout">
     <aside class="side">
       <div class="side-tools">
+        <div class="row create">
+          <button class="primary sm grow" onclick={create}><Icon name="plus" size={13} /> New BOM</button>
+          <button class="sm" onclick={() => (importing = true)} title="Create a BOM from a KiCad / CSV file"><Icon name="upload" size={13} /> Import</button>
+        </div>
         <div class="search">
           <Icon name="search" size={14} />
           <input bind:value={query} placeholder="Filter BOMs" />
@@ -66,46 +72,45 @@
     </aside>
 
     <section class="main">
-      {#if current && bom}
-        <div class="head fade-in">
-          <div class="grow">
-            <div class="row">
-              <h1>{current.name}</h1>
-              <span class="badge" class:link={current.status === "planned"} class:ok={current.status === "built"}>{current.status}</span>
-            </div>
-            <div class="row sub">
-              <span class="faint">Updated {ago(current.updatedAt)}</span>
-              {#each linkedPrints as o}
-                <button class="sm ghost" onclick={() => go({ view: "project", id: o.project.id, tab: "cost" })}>
-                  <Icon name="box" size={13} /> {o.project.name} · prints {money(o.totals.supplierCost)}
-                </button>
-              {/each}
-            </div>
+      {#if current}
+        {#key current.id}
+          <div class="fade-in fill">
+            <BomEditor bom={current} ondeleted={() => go({ view: "boms" })}>
+              {#snippet actions()}
+                {#each linkedPrints as o}
+                  <button class="sm ghost" onclick={() => go({ view: "project", id: o.project.id, tab: "cost" })} title="Linked print project">
+                    <Icon name="box" size={13} /> {o.project.name} · {money(o.totals.supplierCost)}
+                  </button>
+                {/each}
+              {/snippet}
+            </BomEditor>
           </div>
-          <div class="units">
-            <span class="faint small">Build</span>
-            <div class="stepper">
-              <button class="icon sm" onclick={() => (units = Math.max(1, units - 1))} aria-label="Fewer">−</button>
-              <input type="number" min="1" bind:value={units} aria-label="Units" />
-              <button class="icon sm" onclick={() => units++} aria-label="More">+</button>
-            </div>
-          </div>
-          <div class="stat right"><span class="label">BOM cost</span><span class="value">{money(bom.cost)}</span></div>
-        </div>
+        {/key}
         {#if current.notes}<p class="notes muted">{current.notes}</p>{/if}
-        <div class="panel table-panel"><BomTable {bom} {units} /></div>
       {:else}
-        <div class="empty"><div class="icon-wrap"><Icon name="file" size={20} /></div><h2>No BOMs in Pandora yet</h2><p>Create a project with a BOM in Pandora, then sync. It shows up here with stock checks and ₹ cost, and you can link it to a print project.</p></div>
+        <div class="empty">
+          <div class="icon-wrap"><Icon name="file" size={20} /></div>
+          <h2>No BOMs yet</h2>
+          <p>Create one here and add parts from your inventory, or import a KiCad / EasyEDA BOM. It is saved straight to Pandora, with stock checks and ₹ cost.</p>
+          <div class="row">
+            <button class="primary" onclick={create}><Icon name="plus" size={14} /> New BOM</button>
+            <button onclick={() => (importing = true)}><Icon name="upload" size={14} /> Import a BOM file</button>
+          </div>
+        </div>
       {/if}
     </section>
   </div>
+{/if}
+
+{#if importing}
+  <BomImport onclose={() => (importing = false)} ondone={(newId) => go({ view: "boms", id: newId })} />
 {/if}
 
 <style>
   .layout {
     height: 100%;
     display: grid;
-    grid-template-columns: 300px 1fr;
+    grid-template-columns: 300px minmax(0, 1fr);
     min-height: 0;
   }
   .side {
@@ -166,44 +171,18 @@
     min-height: 0;
     padding: 16px 20px;
     display: grid;
-    grid-template-rows: auto auto 1fr;
+    grid-template-rows: 1fr auto;
     gap: 12px;
   }
-  .head {
-    display: flex;
-    align-items: flex-end;
-    gap: 24px;
+  .fill {
+    min-height: 0;
+    height: 100%;
   }
-  .sub {
-    margin-top: 4px;
-    flex-wrap: wrap;
-  }
-  .units {
-    display: grid;
-    gap: 4px;
-    justify-items: end;
-  }
-  .small {
-    font-size: 12px;
-  }
-  .stepper {
-    display: flex;
-    gap: 4px;
-  }
-  .stepper input {
-    width: 56px;
-    height: 26px;
-    text-align: center;
-  }
-  .right {
-    text-align: right;
+  .create {
+    gap: 6px;
   }
   .notes {
     margin: 0;
     white-space: pre-wrap;
-  }
-  .table-panel {
-    min-height: 0;
-    overflow: hidden;
   }
 </style>

@@ -1,21 +1,36 @@
 <script lang="ts">
-  import { api, type ProjectSummary } from "../../lib/api";
+  import { untrack } from "svelte";
+  import { api, type ProjectSummary, type QuoteSettings } from "../../lib/api";
   import { computeBom } from "../../lib/bom";
-  import { grams, money, rate } from "../../lib/format";
+  import { duration, grams, money, rate } from "../../lib/format";
+  import { computeQuote, quoteFor, saveQuoteDefaults } from "../../lib/quote.svelte";
+  import QuoteSheet from "../../lib/QuoteSheet.svelte";
   import { go, pandora, toast } from "../../lib/stores.svelte";
   import Icon from "../../lib/ui/Icon.svelte";
 
   let { summary, refresh }: { summary: ProjectSummary; refresh: () => Promise<void> } = $props();
 
-  let units = $state(1);
+  // Local copy of the project's quote settings; saved shortly after each change.
+  let q = $state<QuoteSettings>(untrack(() => quoteFor(summary)));
+  let printing = $state(false);
+
   const t = $derived(summary.totals);
+  const units = $derived(Math.max(1, Math.round(q.units) || 1));
   const linked = $derived(pandora.snapshot?.projects.find((p) => p.id === summary.project.pandoraProjectId) ?? null);
   const bom = $derived(linked && pandora.snapshot ? computeBom(linked, pandora.snapshot, units) : null);
+  const quote = $derived(computeQuote(summary, q, bom));
 
-  const prints = $derived(t.supplierCost * units);
-  const own = $derived(t.filamentCost * units);
-  const electronics = $derived(bom?.cost ?? 0);
-  const total = $derived(prints + electronics);
+  let saveTimer: ReturnType<typeof setTimeout> | undefined;
+  let loaded = false;
+  $effect(() => {
+    const snapshot = $state.snapshot(q);
+    if (!loaded) {
+      loaded = true;
+      return;
+    }
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => api.setProjectQuote(summary.project.id, snapshot).then(refresh), 400);
+  });
 
   // Calibration from files that have slicer weights.
   const ratio = $derived(t.slicerFiles && t.slicerEstimateG > 0 ? t.slicerWeightG / t.slicerEstimateG : null);
@@ -28,53 +43,149 @@
     refresh();
   }
 
-  const share = (v: number) => (total > 0 ? (v / total) * 100 : 0);
+  async function saveDefaults() {
+    await saveQuoteDefaults($state.snapshot(q));
+    toast("Saved as the default rates for new quotes", "ok");
+  }
+
+  // Effective flow measured from models that have a slicer time.
+  const measuredFlow = $derived.by(() => {
+    let vol = 0;
+    let secs = 0;
+    for (const f of summary.files)
+      if (f.slicerTimeS && f.estimate) {
+        vol += f.estimate.materialVolumeMm3;
+        secs += f.slicerTimeS;
+      }
+    return secs > 0 ? +(vol / secs).toFixed(1) : null;
+  });
+
+  const share = (v: number) => (quote.total > 0 ? (v / quote.total) * 100 : 0);
+  const num = (v: string, min = 0) => Math.max(min, Number(v) || 0);
 </script>
 
 <div class="page fade-in">
-  <div class="hero panel">
-    <div class="total">
-      <span class="label">Total build cost</span>
-      <span class="amount mono">{money(total)}</span>
-      <span class="faint">printed parts at supplier rates{bom ? " + electronics BOM" : ""}</span>
-    </div>
-    <div class="units">
-      <span class="label">Units</span>
-      <div class="stepper">
-        <button class="icon sm" onclick={() => (units = Math.max(1, units - 1))} aria-label="Fewer units">−</button>
-        <input type="number" min="1" bind:value={units} aria-label="Units" />
-        <button class="icon sm" onclick={() => units++} aria-label="More units">+</button>
+  <div class="grid">
+    <!-- Quote result -->
+    <section class="panel hero">
+      <div class="top">
+        <div class="total">
+          <span class="label">Quote{units > 1 ? ` · ${units} units` : ""}</span>
+          <span class="amount mono">{money(quote.total)}</span>
+          <span class="faint">
+            {#if units > 1}{money(quote.perUnit)} per unit ·{/if}
+            cost {money(quote.subtotal)} + {q.marginPct}% margin {money(quote.margin)}
+          </span>
+        </div>
+        <button class="primary" onclick={() => (printing = true)} disabled={quote.total <= 0}><Icon name="file" size={14} /> Export PDF</button>
       </div>
-    </div>
-    {#if total > 0}
-      <div class="split" aria-hidden="true">
-        <span style:width="{share(prints)}%" class="c-prints"></span>
-        <span style:width="{share(electronics)}%" class="c-elec"></span>
-      </div>
-    {/if}
-  </div>
 
-  <div class="tiles">
-    <div class="panel tile">
-      <div class="tile-head"><span class="sq c-prints"></span>Printed parts</div>
-      <div class="stat"><span class="value">{money(prints)}</span><span class="sub">{grams(t.weightG * units)} · supplier rates</span></div>
-      {#if t.unpricedFiles}<p class="warn-note"><Icon name="alert" size={13} /> {t.unpricedFiles} model{t.unpricedFiles > 1 ? "s" : ""} use a material with no supplier rate</p>{/if}
-    </div>
-    <div class="panel tile">
-      <div class="tile-head"><span class="sq c-elec"></span>Electronics BOM</div>
-      {#if bom}
-        <div class="stat"><span class="value">{money(electronics)}</span><span class="sub">{linked?.name} · {bom.rows.length} lines</span></div>
-        {#if bom.shortLines}<p class="warn-note"><Icon name="alert" size={13} /> {bom.shortLines} line{bom.shortLines > 1 ? "s" : ""} short for {units} unit{units > 1 ? "s" : ""}</p>{/if}
-        {#if bom.unpriced}<p class="note">{bom.unpriced} lines have no ₹ price in Pandora</p>{/if}
-      {:else}
-        <div class="stat"><span class="value faint">—</span></div>
-        <button class="sm" onclick={() => go({ view: "project", id: summary.project.id, tab: "bom" })}><Icon name="link" size={13} /> Link a BOM</button>
+      {#if quote.total > 0}
+        <div class="split" aria-hidden="true">
+          <span style:width="{share(quote.prints * units)}%" class="c-prints"></span>
+          <span style:width="{share(quote.electronics * units)}%" class="c-elec"></span>
+          <span style:width="{share(quote.labour * units + q.fixedCost)}%" class="c-labour"></span>
+          <span style:width="{share(quote.margin)}%" class="c-margin"></span>
+        </div>
       {/if}
-    </div>
-    <div class="panel tile">
-      <div class="tile-head"><span class="sq c-own"></span>If you print it yourself</div>
-      <div class="stat"><span class="value">{money(own)}</span><span class="sub">filament at your spool prices · saves {money(Math.max(0, prints - own))}</span></div>
-    </div>
+
+      <table class="lines">
+        <tbody>
+          {#each quote.lines as l}
+            <tr>
+              <td>{l.label}<span class="faint detail">{l.detail}</span></td>
+              <td class="num">{money(l.amount)}</td>
+            </tr>
+          {/each}
+          <tr class="sub"><td>Cost</td><td class="num">{money(quote.subtotal)}</td></tr>
+          <tr><td>Margin <span class="faint detail">{q.marginPct}%</span></td><td class="num">{money(quote.margin)}</td></tr>
+          <tr class="grand"><td>Total</td><td class="num">{money(quote.total)}</td></tr>
+        </tbody>
+      </table>
+
+      <div class="facts">
+        <span><Icon name="layers" size={13} /> {grams(t.weightG * units)} filament</span>
+        <span title={quote.estimatedTimeFiles ? "Some times are estimated from volume ÷ average flow" : "From slicer files"}>
+          ⏱ {duration(quote.timeS * units)} printing{quote.estimatedTimeFiles ? ` (${quote.estimatedTimeFiles} model${quote.estimatedTimeFiles > 1 ? "s" : ""} ≈ estimated)` : ""}
+        </span>
+        {#if bom && q.includeBom && bom.shortLines}<span class="warn"><Icon name="alert" size={13} /> {bom.shortLines} BOM line{bom.shortLines > 1 ? "s" : ""} short for {units}</span>{/if}
+        {#if quote.unpricedFiles}<span class="warn"><Icon name="alert" size={13} /> {quote.unpricedFiles} model{quote.unpricedFiles > 1 ? "s" : ""} without a supplier rate</span>{/if}
+      </div>
+    </section>
+
+    <!-- Inputs -->
+    <section class="panel form">
+      <div class="field">
+        <span class="label">Who prints it</span>
+        <div class="seg">
+          <button class:on={q.basis === "supplier"} onclick={() => (q.basis = "supplier")}>Supplier (₹/g)</button>
+          <button class:on={q.basis === "own"} onclick={() => (q.basis = "own")}>My printer</button>
+        </div>
+      </div>
+      <div class="pair">
+        <div class="field">
+          <span class="label">Units</span>
+          <div class="stepper">
+            <button class="icon sm" onclick={() => (q.units = Math.max(1, units - 1))} aria-label="Fewer units">−</button>
+            <input type="number" min="1" value={units} aria-label="Units" onchange={(e) => (q.units = num(e.currentTarget.value, 1))} />
+            <button class="icon sm" onclick={() => (q.units = units + 1)} aria-label="More units">+</button>
+          </div>
+        </div>
+        <label class="field">
+          <span class="label">Margin %</span>
+          <input type="number" min="0" step="1" value={q.marginPct} onchange={(e) => (q.marginPct = num(e.currentTarget.value))} />
+        </label>
+      </div>
+      {#if q.basis === "own"}
+        <div class="pair">
+          <label class="field" title="Electricity, wear and printer time">
+            <span class="label">Machine ₹/hour</span>
+            <input type="number" min="0" step="1" value={q.machineRate} onchange={(e) => (q.machineRate = num(e.currentTarget.value))} />
+          </label>
+          <label class="field" title="Used only for models without a slicer time">
+            <span class="label">Avg flow mm³/s</span>
+            <input type="number" min="0.5" step="0.5" value={q.flowMm3s} onchange={(e) => (q.flowMm3s = num(e.currentTarget.value, 0.5))} />
+          </label>
+        </div>
+        {#if measuredFlow && Math.abs(measuredFlow - q.flowMm3s) >= 0.1}
+          <button class="sm ghost hint" onclick={() => (q.flowMm3s = measuredFlow)} title="Measured from models with a slicer time">
+            Your slicer files average {measuredFlow} mm³/s · use it
+          </button>
+        {/if}
+      {/if}
+      <div class="pair">
+        <label class="field">
+          <span class="label">Labour ₹ / unit</span>
+          <input type="number" min="0" step="10" value={q.labourPerUnit} onchange={(e) => (q.labourPerUnit = num(e.currentTarget.value))} />
+        </label>
+        <label class="field">
+          <span class="label">Fixed ₹ / job</span>
+          <input type="number" min="0" step="10" value={q.fixedCost} onchange={(e) => (q.fixedCost = num(e.currentTarget.value))} />
+        </label>
+      </div>
+      <label class="check">
+        <input type="checkbox" bind:checked={q.includeBom} disabled={!bom} />
+        <span class="grow">Include electronics BOM {bom ? `(${money(bom.cost / units)} / unit)` : ""}</span>
+        {#if !bom}<button class="sm ghost" onclick={() => go({ view: "project", id: summary.project.id, tab: "bom" })}>Add a BOM</button>{/if}
+      </label>
+      <button class="sm ghost save-def" onclick={saveDefaults} title="Use these rates, margin and your details for new projects">
+        <Icon name="check" size={13} /> Save rates as default
+      </button>
+
+      <hr />
+      <span class="label">On the PDF</span>
+      <div class="pair">
+        <label class="field"><span class="label faint">Customer</span><input bind:value={q.customer} placeholder="Name / company" /></label>
+        <label class="field"><span class="label faint">Quote no.</span><input bind:value={q.ref} placeholder="Q-001" /></label>
+      </div>
+      <label class="field"><span class="label faint">From (you)</span><textarea rows="2" bind:value={q.seller} placeholder="Your name or business, phone, email"></textarea></label>
+      <label class="field"><span class="label faint">Notes</span><textarea rows="2" bind:value={q.notes} placeholder="Colours, delivery, payment terms…"></textarea></label>
+      <label class="field inline">
+        <span class="label faint">Valid for</span>
+        <input type="number" min="1" value={q.validDays} onchange={(e) => (q.validDays = num(e.currentTarget.value, 1))} />
+        <span class="faint">days</span>
+      </label>
+    </section>
   </div>
 
   <div class="panel">
@@ -110,7 +221,7 @@
           ({((t.slicerEstimateG / t.slicerWeightG - 1) * 100).toFixed(1)}%).
         </p>
       {:else}
-        <p class="muted">Type your slicer's weight next to a model on the Models tab. Forma uses it for the quote and shows how far off the estimate is.</p>
+        <p class="muted">Load slicer files (or type slicer weights) on the Models tab. Forma uses them for the quote and shows how far off the estimate is.</p>
       {/if}
     </div>
     {#if ratio && Math.abs(ratio - 1) > 0.005}
@@ -118,6 +229,10 @@
     {/if}
   </div>
 </div>
+
+{#if printing}
+  <QuoteSheet {summary} {quote} bom={q.includeBom ? bom : null} ondone={() => (printing = false)} />
+{/if}
 
 <style>
   .page {
@@ -127,14 +242,24 @@
     display: grid;
     gap: 14px;
     align-content: start;
-    max-width: 1100px;
+    max-width: 1180px;
+  }
+  .grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 360px;
+    gap: 14px;
+    align-items: start;
   }
   .hero {
-    display: grid;
-    grid-template-columns: 1fr auto;
-    gap: 16px;
     padding: 20px;
-    align-items: end;
+    display: grid;
+    gap: 16px;
+  }
+  .top {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 16px;
   }
   .total {
     display: grid;
@@ -145,27 +270,12 @@
     color: var(--body);
   }
   .amount {
-    font-size: 38px;
-    line-height: 46px;
+    font-size: 40px;
+    line-height: 48px;
     font-weight: 600;
     letter-spacing: -0.04em;
   }
-  .units {
-    display: grid;
-    gap: 4px;
-    justify-items: end;
-  }
-  .stepper {
-    display: flex;
-    gap: 4px;
-  }
-  .stepper input {
-    width: 56px;
-    height: 26px;
-    text-align: center;
-  }
   .split {
-    grid-column: 1 / -1;
     display: flex;
     height: 6px;
     border-radius: 3px;
@@ -179,45 +289,107 @@
   .c-elec {
     background: #8b7cf6;
   }
-  .c-own {
+  .c-labour {
+    background: #f5a524;
+  }
+  .c-margin {
     background: #4ade80;
   }
-  .tiles {
-    display: grid;
-    grid-template-columns: repeat(3, 1fr);
-    gap: 12px;
+  .lines td {
+    padding: 8px 0;
   }
-  .tile {
-    padding: 16px;
-    display: grid;
-    gap: 10px;
-    align-content: start;
+  .lines .detail {
+    margin-left: 8px;
+    font-size: 12px;
   }
-  .tile-head {
+  .lines .sub td {
+    color: var(--body);
+    border-top: 1px solid var(--border-strong);
+  }
+  .lines .grand td {
+    font-size: 15px;
+    font-weight: 600;
+    color: var(--ink);
+    border-bottom: none;
+  }
+  .facts {
     display: flex;
-    align-items: center;
-    gap: 8px;
+    flex-wrap: wrap;
+    gap: 6px 18px;
     font-size: 12.5px;
     color: var(--body);
   }
-  .sq {
-    width: 8px;
-    height: 8px;
-    border-radius: 2px;
+  .facts span {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
   }
-  .tile button {
+  .warn {
+    color: var(--warn) !important;
+  }
+  .form {
+    padding: 16px;
+    display: grid;
+    gap: 12px;
+  }
+  .field {
+    display: grid;
+    gap: 5px;
+    min-width: 0;
+  }
+  .field.inline {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .field.inline > input {
+    width: 70px;
+  }
+  .pair {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 10px;
+  }
+  .field > input,
+  .field > textarea {
+    width: 100%;
+    min-width: 0;
+  }
+  .seg button {
+    flex: 1;
+  }
+  .stepper {
+    display: flex;
+    gap: 4px;
+  }
+  .stepper input {
+    width: 100%;
+    min-width: 0;
+    text-align: center;
+  }
+  .check {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+    color: var(--body);
+  }
+  .hint {
+    justify-self: start;
+    margin-top: -4px;
+    color: var(--link);
+  }
+  .save-def {
     justify-self: start;
   }
-  .warn-note {
-    display: flex;
-    gap: 6px;
-    align-items: center;
-    margin: 0;
-    font-size: 12px;
-    color: var(--warn);
+  hr {
+    border: none;
+    border-top: 1px solid var(--border);
+    margin: 2px 0;
+    width: 100%;
   }
   .section-head {
-    padding: 14px 16px 10px;
+    padding: 14px 16px 6px;
   }
   .panel table th:first-child,
   .panel table td:first-child {
@@ -227,10 +399,10 @@
     border-bottom: none;
   }
   .calib {
+    padding: 16px;
     display: flex;
     align-items: center;
     gap: 16px;
-    padding: 16px;
   }
   .calib > div {
     flex: 1;
@@ -240,6 +412,5 @@
   }
   .calib b {
     color: var(--ink);
-    font-weight: 500;
   }
 </style>

@@ -2,8 +2,9 @@
 
 Lightweight, offline-first 3D print cost manager and electronics inventory hub. Tauri 2 + Rust core + Svelte/three.js.
 
-- **Prints:** projects of STL files, a filament estimate tuned against Cura, supplier quotes in ₹ (₹/g per material), slicer-weight overrides and calibration.
-- **Inventory:** read-only view of the Pandora parts inventory (Turso): parts, stock, low stock, BOMs. A print project can link a Pandora BOM, so one build shows printed parts and electronics cost together.
+- **Prints:** projects of STL files, a filament estimate tuned against Cura, supplier rates in ₹ (₹/g per material), and real weight and print time read from slicer files (Cura, PrusaSlicer, OrcaSlicer, Bambu Studio).
+- **Quotes:** supplier or own-printer pricing (filament + machine time), labour, fixed costs, the electronics BOM, units and margin, exported as a customer PDF.
+- **Inventory:** the Pandora parts inventory (Turso): parts, stock, low stock, and a BOM editor. Create BOMs, add parts from stock, or import a KiCad / EasyEDA CSV; BOMs save straight back to Pandora. A print project can create or link a BOM, so one build shows printed parts and electronics cost together.
 
 ## Run
 
@@ -14,6 +15,31 @@ npm run tauri build    # installer in target/release/bundle
 ```
 
 Prerequisites: Rust (stable), Node 20+, WebView2 (bundled with Windows 11).
+
+## Releases
+
+GitHub Actions builds the Windows installers (`.github/workflows/release.yml`) when a version tag is pushed:
+
+```powershell
+npm run release -- 0.2.0   # sets the version in package.json, Cargo.toml, tauri.conf.json; commits; tags v0.2.0
+git push --follow-tags     # builds on GitHub and creates a draft release with the installers
+```
+
+Open the draft release on GitHub, check it, and publish. The workflow type-checks the UI and runs the core tests first, and fails if the tag and the file versions disagree. It can also be started by hand from the Actions tab.
+
+## Slicer files and quotes
+
+Drop G-code or a sliced 3MF onto a project (or use **Slicer files**, or the layers button on a model row). Forma reads:
+
+| Slicer | Weight | Time | Objects |
+|---|---|---|---|
+| Cura | `;Filament used: 1.23m` → grams via the model's material density | `;TIME:` | `;MESH:` |
+| PrusaSlicer / OrcaSlicer / Bambu G-code | `; filament used [g]` (or `[mm]`) | `estimated printing time (normal mode)` / `total estimated time` | `; printing object`, `EXCLUDE_OBJECT_DEFINE`, `M486` |
+| Bambu / Orca `.gcode.3mf` | `Metadata/slice_info.config` weight | prediction | `<object name>` |
+
+Files are matched to models by the object names inside them, or else by file name (`CE3E3V2_Base.gcode` → `Base.stl`). A plate holding several models is split between them in proportion to their estimated weight, and copies of one model are divided out, so values are always per copy. Files that match nothing open a small dialog to pick the model.
+
+The Cost tab turns this into a quote: printed parts at supplier ₹/g, or own printer (spool cost + print hours × machine ₹/h), plus labour per unit, fixed cost per job and the linked BOM, times units, plus margin. Models without a slicer time use material volume ÷ average flow (default 3 mm³/s; the Cost tab offers the flow measured from your slicer files). **Export PDF** prints a customer quotation (margin folded into the line prices) through the Windows print dialog; choose *Save as PDF*. Rates, margin and your details can be saved as defaults for new projects.
 
 ## Layout
 
@@ -37,7 +63,9 @@ Removing a file or project only removes records. Source files are never deleted.
 
 ## Pandora
 
-Settings → Pandora: the Turso URL plus a read-only token (`turso db tokens create <db> --read-only`). One HTTPS request (`/v2/pipeline`) reads parts, supplier links, projects and BOM lines. Reserved and available stock follow Pandora's rules. The last snapshot is kept locally for offline use.
+Settings → Pandora: the Turso URL plus a token (`turso db tokens create <db>`; a `--read-only` token is enough for viewing). One HTTPS request (`/v2/pipeline`) reads parts, supplier links, projects, BOM lines and remembered BOM matches. Reserved and available stock follow Pandora's rules. The last snapshot is kept locally for offline use.
+
+BOM edits follow Pandora's own rules and run as one transaction each (a Hrana batch with BEGIN/COMMIT/ROLLBACK): built projects are read-only, status only moves planned ↔ cancelled (building, which deducts stock, stays in Pandora), and `updated_at` is set explicitly. BOM import groups lines by value + package and matches them in Pandora's order (remembered match → supplier part number → normalised value + package → name), then remembers confirmed matches in `bom_match`, so imports in Forma and Pandora teach each other.
 
 ## Tests and benchmarks
 

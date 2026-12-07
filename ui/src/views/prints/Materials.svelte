@@ -168,10 +168,10 @@
   .page {
     height: 100%;
     display: grid;
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .page.with-drawer {
-    grid-template-columns: 1fr 340px;
+    grid-template-columns: minmax(0, 1fr) 340px;
   }
   .main {
     overflow: auto;

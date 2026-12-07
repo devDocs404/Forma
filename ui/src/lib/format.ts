@@ -11,6 +11,15 @@ export const rate = (v: number) => `₹${v.toFixed(v % 1 ? 2 : 0)}/g`;
 export const cm3 = (mm3: number) => `${(mm3 / 1000).toFixed(2)} cm³`;
 export const cm2 = (mm2: number) => `${(mm2 / 100).toFixed(1)} cm²`;
 export const grams = (g: number) => (g >= 1000 ? `${(g / 1000).toFixed(2)} kg` : `${g.toFixed(g < 10 ? 2 : 1)} g`);
+/** 4321 s → "1 h 12 m"; under an hour → "45 m"; under a minute → "40 s". */
+export function duration(s: number): string {
+  if (!Number.isFinite(s) || s <= 0) return "—";
+  if (s < 60) return `${Math.round(s)} s`;
+  const m = Math.round(s / 60);
+  if (m < 60) return `${m} m`;
+  const h = Math.floor(m / 60);
+  return m % 60 ? `${h} h ${m % 60} m` : `${h} h`;
+}
 export const int = (n: number) => num.format(n);
 export const dims = (v: number[]) => v.map((x) => x.toFixed(1)).join(" × ") + " mm";
 

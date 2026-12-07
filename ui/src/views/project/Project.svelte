@@ -2,7 +2,10 @@
   import { onMount } from "svelte";
   import { open } from "@tauri-apps/plugin-dialog";
   import { getCurrentWebview } from "@tauri-apps/api/webview";
-  import { api, onFileUpdated, type ProjectSummary } from "../../lib/api";
+  import { api, onFileUpdated, type FileSummary, type ProjectSummary, type SlicerImport } from "../../lib/api";
+  import SlicerAssign from "../../lib/SlicerAssign.svelte";
+  import { computeQuote, quoteFor } from "../../lib/quote.svelte";
+  import { isSlicerFile, loadSlicerFiles, SLICER_EXTENSIONS } from "../../lib/slicer";
   import { computeBom } from "../../lib/bom";
   import { money } from "../../lib/format";
   import { go, pandora, promptDialog, toast, type ProjectTab } from "../../lib/stores.svelte";
@@ -18,6 +21,7 @@
   let missing = $state(false);
   let dragging = $state(false);
   let showSettings = $state(false);
+  let unmatched = $state<SlicerImport[]>([]);
 
   async function refresh() {
     try {
@@ -55,7 +59,28 @@
 
   const setTab = (t: ProjectTab) => go({ view: "project", id, tab: t });
 
-  async function importPaths(paths: string[]) {
+  /** Reads slicer files; with `target`, all of them go to that model. */
+  async function loadSlicer(paths: string[], target?: FileSummary) {
+    if (!summary || !paths.length) return;
+    unmatched = await loadSlicerFiles(id, paths, summary.files, target);
+    refresh();
+  }
+
+  async function pickSlicerFiles(target?: FileSummary) {
+    const r = await open({
+      multiple: !target,
+      title: target ? `Slicer file for ${target.name}` : "Slicer files (G-code or sliced 3MF)",
+      filters: [{ name: "Sliced files", extensions: SLICER_EXTENSIONS }],
+    });
+    if (r) loadSlicer(Array.isArray(r) ? r : [r], target);
+  }
+
+  async function importPaths(all: string[]) {
+    // BOM files are handled by the BOM import dialog.
+    all = all.filter((p) => !/\.(csv|tsv|txt)$/i.test(p));
+    const slicerFiles = all.filter(isSlicerFile);
+    if (slicerFiles.length) loadSlicer(slicerFiles);
+    const paths = all.filter((p) => !isSlicerFile(p));
     if (!paths.length) return;
     const added = await api.importPaths(id, paths);
     if (tab !== "models") setTab("models");
@@ -89,7 +114,14 @@
 
   const linked = $derived(pandora.snapshot?.projects.find((p) => p.id === summary?.project.pandoraProjectId) ?? null);
   const bom = $derived(linked && pandora.snapshot ? computeBom(linked, pandora.snapshot) : null);
-  const total = $derived((summary?.totals.supplierCost ?? 0) + (bom?.cost ?? 0));
+  // Same figure as the Cost tab's quote.
+  const total = $derived.by(() => {
+    if (!summary) return 0;
+    const q = quoteFor(summary);
+    const units = Math.max(1, Math.round(q.units) || 1);
+    const b = linked && pandora.snapshot ? computeBom(linked, pandora.snapshot, units) : null;
+    return computeQuote(summary, q, b).total;
+  });
 
   function onKey(e: KeyboardEvent) {
     const inField = (e.target as HTMLElement).closest("input, textarea, select");
@@ -142,6 +174,9 @@
       {#if tab === "models"}
         <button class="ghost sm" onclick={recheck} title="Find missing or changed files and re-analyse (F5)"><Icon name="refresh" size={14} /> Re-check</button>
         <button class="ghost sm" onclick={importFolder}><Icon name="folder" size={14} /> Folder</button>
+        <button class="ghost sm" onclick={() => pickSlicerFiles()} title="Read weight and print time from Cura, PrusaSlicer, OrcaSlicer or Bambu G-code / sliced 3MF">
+          <Icon name="layers" size={14} /> Slicer files
+        </button>
         <button class="sm" onclick={importFiles} title="Ctrl+O"><Icon name="upload" size={14} /> Import STL</button>
       {/if}
       <button class="sm" class:active={showSettings} onclick={() => (showSettings = !showSettings)}>
@@ -152,7 +187,7 @@
     <div class="body">
       {#if summary}
         {#if tab === "models"}
-          <Models {summary} {refresh} onImport={importFiles} />
+          <Models {summary} {refresh} onImport={importFiles} onSlicer={pickSlicerFiles} />
         {:else if tab === "bom"}
           <Bom project={summary.project} {refresh} />
         {:else}
@@ -165,12 +200,23 @@
       {/if}
     </div>
 
+    {#if unmatched.length && summary}
+      <SlicerAssign
+        items={unmatched}
+        files={summary.files}
+        onclose={(changed) => {
+          unmatched = [];
+          if (changed) refresh();
+        }}
+      />
+    {/if}
+
     {#if dragging}
       <div class="drop">
         <div class="drop-card">
           <Icon name="upload" size={28} />
           <strong>Drop to import into {summary?.project.name}</strong>
-          <span class="muted">STL files or whole folders</span>
+          <span class="muted">STL files or folders, or sliced G-code / 3MF for real weight and print time</span>
         </div>
       </div>
     {/if}

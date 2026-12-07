@@ -16,6 +16,8 @@ pub struct Project {
     pub settings: PrintSettings,
     /// Linked Pandora (electronics inventory) project, for its BOM.
     pub pandora_project_id: Option<i64>,
+    /// Quote settings (owned by the UI: rates, labour, margin, customer…).
+    pub quote: Option<serde_json::Value>,
     pub created_at: i64,
     pub updated_at: i64,
     pub file_count: i64,
@@ -68,6 +70,10 @@ pub struct FileRecord {
     pub material_id: Option<i64>,
     /// Weight reported by a slicer, entered by the user. Preferred over the estimate.
     pub slicer_weight_g: Option<f64>,
+    /// Print time per copy from a slicer file, in seconds.
+    pub slicer_time_s: Option<f64>,
+    /// Slicer file the weight/time came from ("Cura · Base.gcode").
+    pub slicer_source: Option<String>,
     pub added_at: i64,
     pub analyzed_at: Option<i64>,
 }

@@ -73,6 +73,12 @@ WHERE spool_price < 100;
 ALTER TABLE files ADD COLUMN slicer_weight_g REAL;
 ALTER TABLE projects ADD COLUMN pandora_project_id INTEGER;
 CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+"#,
+// v3: slicer print time and source file per model; per-project quote settings.
+r#"
+ALTER TABLE files ADD COLUMN slicer_time_s REAL;
+ALTER TABLE files ADD COLUMN slicer_source TEXT;
+ALTER TABLE projects ADD COLUMN quote_json TEXT;
 "#];
 
 pub struct Db {
@@ -80,9 +86,9 @@ pub struct Db {
 }
 
 const PROJECT_COLS: &str = "p.id, p.name, p.description, p.notes, p.archived, p.material_id, p.settings_json, \
-     p.created_at, p.updated_at, (SELECT COUNT(*) FROM files f WHERE f.project_id = p.id), p.pandora_project_id";
+     p.created_at, p.updated_at, (SELECT COUNT(*) FROM files f WHERE f.project_id = p.id), p.pandora_project_id,      p.quote_json";
 const FILE_COLS: &str = "id, project_id, path, name, format, size_bytes, mtime_ms, hash, status, error, \
-     stats_json, material_id, added_at, analyzed_at, slicer_weight_g";
+     stats_json, material_id, added_at, analyzed_at, slicer_weight_g, slicer_time_s, slicer_source";
 const MATERIAL_COLS: &str =
     "id, name, kind, brand, color, density, spool_weight_g, spool_price, remaining_g, is_default, supplier_rate";
 
@@ -100,6 +106,7 @@ fn project_from_row(r: &Row) -> rusqlite::Result<Project> {
         updated_at: r.get(8)?,
         file_count: r.get(9)?,
         pandora_project_id: r.get(10)?,
+        quote: r.get::<_, Option<String>>(11)?.and_then(|q| serde_json::from_str(&q).ok()),
     })
 }
 
@@ -122,6 +129,8 @@ fn file_from_row(r: &Row) -> rusqlite::Result<FileRecord> {
         added_at: r.get(12)?,
         analyzed_at: r.get(13)?,
         slicer_weight_g: r.get(14)?,
+        slicer_time_s: r.get(15)?,
+        slicer_source: r.get(16)?,
     })
 }
 
@@ -343,10 +352,37 @@ impl Db {
         Ok(())
     }
 
+    /// Manual slicer weight. Clearing it also clears the slicer time and source.
     pub fn set_slicer_weight(&self, id: i64, grams: Option<f64>) -> Result<()> {
         let grams = grams.filter(|g| g.is_finite() && *g > 0.0);
-        self.conn
-            .execute("UPDATE files SET slicer_weight_g = ?2 WHERE id = ?1", params![id, grams])?;
+        if grams.is_some() {
+            self.conn
+                .execute("UPDATE files SET slicer_weight_g = ?2 WHERE id = ?1", params![id, grams])?;
+        } else {
+            self.conn.execute(
+                "UPDATE files SET slicer_weight_g = NULL, slicer_time_s = NULL, slicer_source = NULL WHERE id = ?1",
+                [id],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Weight and print time read from a slicer file (per copy of the model).
+    pub fn set_slicer_result(&self, id: i64, grams: Option<f64>, time_s: Option<f64>, source: &str) -> Result<()> {
+        let ok = |v: Option<f64>| v.filter(|x| x.is_finite() && *x > 0.0);
+        self.conn.execute(
+            "UPDATE files SET slicer_weight_g = COALESCE(?2, slicer_weight_g), slicer_time_s = ?3, slicer_source = ?4
+             WHERE id = ?1",
+            params![id, ok(grams), ok(time_s), source],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_project_quote(&self, id: i64, quote: &serde_json::Value) -> Result<()> {
+        self.conn.execute(
+            "UPDATE projects SET quote_json = ?2, updated_at = ?3 WHERE id = ?1",
+            params![id, serde_json::to_string(quote)?, now_ms()],
+        )?;
         Ok(())
     }
 

@@ -28,6 +28,7 @@ export interface Project {
   materialId: number | null;
   settings: PrintSettings;
   pandoraProjectId: number | null;
+  quote: Partial<QuoteSettings> | null;
   createdAt: number;
   updatedAt: number;
   fileCount: number;
@@ -65,6 +66,9 @@ export interface FileRecord {
   stats: MeshStats | null;
   materialId: number | null;
   slicerWeightG: number | null;
+  /** Print time per copy from a slicer file, seconds. */
+  slicerTimeS: number | null;
+  slicerSource: string | null;
   addedAt: number;
   analyzedAt: number | null;
 }
@@ -77,6 +81,49 @@ export interface Estimate {
   adhesionVolumeMm3: number;
   materialVolumeMm3: number;
   weightG: number;
+}
+
+export interface SlicerReport {
+  slicer: string;
+  grams: number | null;
+  lengthMm: number | null;
+  timeS: number | null;
+  diameterMm: number;
+  objects: Record<string, number>;
+}
+
+export interface SlicerImport {
+  path: string;
+  name: string;
+  report: SlicerReport | null;
+  error: string | null;
+  assignments: { fileId: number; share: number; copies: number }[];
+}
+
+/** How a job is priced. Stored per project; defaults live in app settings. */
+export interface QuoteSettings {
+  /** Who prints the parts: the supplier at ₹/g, or your own printer. */
+  basis: "supplier" | "own";
+  /** Own printer: machine time incl. electricity and wear, ₹/hour. */
+  machineRate: number;
+  /** Average extrusion rate for models without a slicer time, mm³/s. */
+  flowMm3s: number;
+  /** Design, assembly, post-processing: ₹ per unit. */
+  labourPerUnit: number;
+  /** Fixed per job: setup, packaging, delivery. */
+  fixedCost: number;
+  /** Include the linked electronics BOM. */
+  includeBom: boolean;
+  marginPct: number;
+  units: number;
+  customer: string;
+  notes: string;
+  /** Quote number shown on the PDF. */
+  ref: string;
+  /** Your name / business and contact, printed at the top of the quote. */
+  seller: string;
+  /** Days the quote is valid. */
+  validDays: number;
 }
 
 export interface FileSummary extends FileRecord {
@@ -142,7 +189,7 @@ export interface Material {
   isDefault: boolean;
 }
 
-// ---- Pandora (read-only inventory) ----
+// ---- Pandora (inventory + BOM editing) ----
 
 export interface SupplierLink {
   supplier: string;
@@ -191,6 +238,29 @@ export interface Snapshot {
   syncedAt: number;
   parts: Part[];
   projects: PandoraProject[];
+  /** Remembered BOM matches: normalised key → part id. */
+  remembered: [string, number][];
+}
+
+export interface LineInput {
+  partId: number | null;
+  rawText?: string | null;
+  refDes?: string | null;
+  requiredQty: number;
+}
+
+export type BomOp =
+  | { op: "createProject"; name: string; notes: string | null; lines?: LineInput[]; remember?: [string, number][] }
+  | { op: "updateProject"; id: number; name: string; notes: string | null }
+  | { op: "setStatus"; id: number; status: "planned" | "cancelled" }
+  | { op: "deleteProject"; id: number }
+  | { op: "addLines"; projectId: number; lines: LineInput[]; replace?: boolean; remember?: [string, number][] }
+  | { op: "updateLine"; id: number; line: LineInput }
+  | { op: "removeLine"; id: number };
+
+export interface BomEditResult {
+  createdId: number | null;
+  snapshot: Snapshot;
 }
 
 export interface PandoraConfig {
@@ -215,6 +285,14 @@ export const api = {
   removeFiles: (ids: number[]) => invoke<void>("remove_files", { ids }),
   setFileMaterial: (id: number, materialId: number | null) =>
     invoke<void>("set_file_material", { id, materialId }),
+  readSlicerFiles: (projectId: number, paths: string[]) =>
+    invoke<SlicerImport[]>("read_slicer_files", { projectId, paths }),
+  applySlicer: (fileId: number, grams: number | null, timeS: number | null, source: string) =>
+    invoke<void>("apply_slicer", { fileId, grams, timeS, source }),
+  setProjectQuote: (id: number, quote: QuoteSettings) => invoke<void>("set_project_quote", { id, quote }),
+  readTextFile: (path: string) => invoke<string>("read_text_file", { path }),
+  getSetting: (key: string) => invoke<string | null>("get_setting", { key }),
+  putSetting: (key: string, value: string) => invoke<void>("put_setting", { key, value }),
   setSlicerWeight: (id: number, grams: number | null) =>
     invoke<void>("set_slicer_weight", { id, grams }),
   checkFiles: (projectId: number) => invoke<number>("check_files", { projectId }),
@@ -229,6 +307,7 @@ export const api = {
     invoke<void>("pandora_save_config", { url, token }),
   pandoraSnapshot: () => invoke<Snapshot | null>("pandora_snapshot"),
   pandoraSync: () => invoke<Snapshot>("pandora_sync"),
+  pandoraBom: (op: BomOp) => invoke<BomEditResult>("pandora_bom", { op }),
 };
 
 export const onFileUpdated = (cb: (f: FileRecord) => void): Promise<UnlistenFn> =>

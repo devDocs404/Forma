@@ -5,7 +5,8 @@ use forma_core::db::Db;
 use forma_core::estimate::PrintSettings;
 use forma_core::model::{format_of, FileRecord, FileStatus, Material, Project, SUPPORTED_EXTENSIONS};
 use forma_core::mesh::STATS_VERSION;
-use forma_core::pandora::{self, Snapshot};
+use forma_core::pandora::{self, BomOp, Snapshot};
+use forma_core::slicer::{self, Assignment, SlicerReport};
 use forma_core::summary::{self, ProjectOverview, ProjectSummary};
 use rayon::prelude::*;
 use std::path::{Path, PathBuf};
@@ -220,6 +221,100 @@ pub async fn set_slicer_weight(state: State<'_, AppState>, id: i64, grams: Optio
     with_db(&state, |db| db.set_slicer_weight(id, grams))
 }
 
+// ---------- slicer files ----------
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SlicerImport {
+    path: String,
+    name: String,
+    report: Option<SlicerReport>,
+    error: Option<String>,
+    /// Models this file was matched to (empty when unmatched).
+    assignments: Vec<Assignment>,
+}
+
+/// Reads G-code / sliced 3MF files and matches each to the project's models.
+/// Nothing is saved; the UI applies the results with `apply_slicer`.
+#[tauri::command]
+pub async fn read_slicer_files(
+    state: State<'_, AppState>,
+    project_id: i64,
+    paths: Vec<String>,
+) -> CmdResult<Vec<SlicerImport>> {
+    let models: Vec<(i64, String, f64)> = with_db(&state, |db| summary::project_summary(db, project_id))?
+        .files
+        .iter()
+        .map(|f| (f.file.id, f.file.name.clone(), f.estimate.as_ref().map_or(0.0, |e| e.weight_g)))
+        .collect();
+    tauri::async_runtime::spawn_blocking(move || {
+        paths
+            .into_par_iter()
+            .map(|path| {
+                let p = PathBuf::from(&path);
+                let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                match slicer::parse_file(&p) {
+                    Ok(report) => {
+                        let assignments = slicer::match_models(&report, &name, &models);
+                        SlicerImport { path, name, report: Some(report), error: None, assignments }
+                    }
+                    Err(e) => SlicerImport { path, name, report: None, error: Some(e.to_string()), assignments: vec![] },
+                }
+            })
+            .collect()
+    })
+    .await
+    .map_err(err)
+}
+
+/// Saves a slicer result on one model (values are per copy).
+#[tauri::command]
+pub async fn apply_slicer(
+    state: State<'_, AppState>,
+    file_id: i64,
+    grams: Option<f64>,
+    time_s: Option<f64>,
+    source: String,
+) -> CmdResult<()> {
+    with_db(&state, |db| db.set_slicer_result(file_id, grams, time_s, &source))
+}
+
+#[tauri::command]
+pub async fn set_project_quote(state: State<'_, AppState>, id: i64, quote: serde_json::Value) -> CmdResult<()> {
+    with_db(&state, |db| db.set_project_quote(id, &quote))
+}
+
+/// Reads a dropped BOM file (CSV/TSV/TXT, up to 5 MB).
+#[tauri::command]
+pub async fn read_text_file(path: String) -> CmdResult<String> {
+    let p = PathBuf::from(&path);
+    let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    if !["csv", "tsv", "txt"].contains(&ext.as_str()) {
+        return Err("Drop a .csv, .tsv or .txt BOM file.".into());
+    }
+    if std::fs::metadata(&p).map_err(err)?.len() > 5 * 1024 * 1024 {
+        return Err("That file is too large for a BOM (over 5 MB).".into());
+    }
+    let bytes = std::fs::read(&p).map_err(err)?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+#[tauri::command]
+pub async fn get_setting(state: State<'_, AppState>, key: String) -> CmdResult<Option<String>> {
+    if key.starts_with("pandora.") {
+        return Err("not available".into());
+    }
+    with_db(&state, |db| db.get_setting(&key))
+}
+
+#[tauri::command]
+pub async fn put_setting(state: State<'_, AppState>, key: String, value: String) -> CmdResult<()> {
+    if key.starts_with("pandora.") {
+        return Err("not available".into());
+    }
+    with_db(&state, |db| db.put_setting(&key, &value))
+}
+
 #[tauri::command]
 pub async fn link_pandora_project(
     state: State<'_, AppState>,
@@ -248,7 +343,7 @@ pub fn requeue_stale(app: AppHandle, state: &AppState) {
     spawn_analysis(app, state.db.clone(), state.cache.clone(), jobs);
 }
 
-// ---------- Pandora (read-only inventory) ----------
+// ---------- Pandora (inventory + BOM editing) ----------
 
 const PANDORA_URL: &str = "pandora.url";
 const PANDORA_TOKEN: &str = "pandora.token";
@@ -296,21 +391,55 @@ pub async fn pandora_snapshot(state: State<'_, AppState>) -> CmdResult<Option<Sn
     })
 }
 
-#[tauri::command]
-pub async fn pandora_sync(state: State<'_, AppState>) -> CmdResult<Snapshot> {
-    let (url, token) = with_db(&state, |db| {
+fn pandora_credentials(state: &AppState) -> CmdResult<(String, String)> {
+    let (url, token) = with_db(state, |db| {
         Ok((db.get_setting(PANDORA_URL)?.unwrap_or_default(), db.get_setting(PANDORA_TOKEN)?.unwrap_or_default()))
     })?;
     if url.is_empty() || token.is_empty() {
         return Err("Pandora is not connected yet. Add the database URL and token in Settings.".into());
     }
+    Ok((url, token))
+}
+
+fn store_snapshot(state: &AppState, snap: &Snapshot) -> CmdResult<()> {
+    let json = serde_json::to_string(snap).map_err(err)?;
+    with_db(state, |db| db.put_setting(PANDORA_SNAPSHOT, &json))
+}
+
+#[tauri::command]
+pub async fn pandora_sync(state: State<'_, AppState>) -> CmdResult<Snapshot> {
+    let (url, token) = pandora_credentials(&state)?;
     let snap = tauri::async_runtime::spawn_blocking(move || pandora::fetch_snapshot(&url, &token))
         .await
         .map_err(err)?
         .map_err(err)?;
-    let json = serde_json::to_string(&snap).map_err(err)?;
-    with_db(&state, |db| db.put_setting(PANDORA_SNAPSHOT, &json))?;
+    store_snapshot(&state, &snap)?;
     Ok(snap)
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BomEditResult {
+    /// The id of a newly created BOM.
+    created_id: Option<i64>,
+    /// Fresh inventory after the write.
+    snapshot: Snapshot,
+}
+
+/// Writes a BOM change to Pandora, then re-reads the inventory so stock and
+/// reservations reflect it.
+#[tauri::command]
+pub async fn pandora_bom(state: State<'_, AppState>, op: BomOp) -> CmdResult<BomEditResult> {
+    let (url, token) = pandora_credentials(&state)?;
+    let (created_id, snapshot) = tauri::async_runtime::spawn_blocking(move || {
+        let created = pandora::apply(&url, &token, &op)?;
+        Ok::<_, forma_core::Error>((created, pandora::fetch_snapshot(&url, &token)?))
+    })
+    .await
+    .map_err(err)?
+    .map_err(err)?;
+    store_snapshot(&state, &snapshot)?;
+    Ok(BomEditResult { created_id, snapshot })
 }
 
 // ---------- materials ----------

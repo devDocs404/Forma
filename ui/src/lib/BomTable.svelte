@@ -54,7 +54,7 @@
       <tfoot>
         <tr>
           <td colspan="6" class="muted">
-            {bom.rows.length} lines
+            {bom.rows.length} line{bom.rows.length === 1 ? "" : "s"}
             {#if bom.shortLines}· <span class="warn">{bom.shortLines} short</span>{/if}
             {#if bom.unpriced}· <span class="faint">{bom.unpriced} without a ₹ price</span>{/if}
           </td>

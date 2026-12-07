@@ -57,7 +57,7 @@
       <div class="icon-box"><Icon name="database" size={18} /></div>
       <div class="grow">
         <h2>Pandora inventory</h2>
-        <p class="muted">Read-only connection to the Turso database behind Pandora. Forma never writes to it.</p>
+        <p class="muted">Connection to the Turso database behind Pandora. Forma reads parts and stock, and writes only BOMs (projects and their lines). Stock counts are never changed.</p>
       </div>
       {#if pandora.snapshot}
         <span class="badge ok"><span class="dot"></span>Synced {ago(pandora.snapshot.syncedAt)}</span>
@@ -74,7 +74,7 @@
         <input bind:value={url} placeholder="libsql://pandora-yourname.turso.io" spellcheck="false" />
       </label>
       <label>
-        <span>Read-only token {#if hasToken}<i class="faint">(saved. Leave empty to keep it.)</i>{/if}</span>
+        <span>Database token {#if hasToken}<i class="faint">(saved. Leave empty to keep it.)</i>{/if}</span>
         <input type="password" bind:value={token} placeholder={hasToken ? "••••••••••••••••" : "Paste token"} autocomplete="off" />
       </label>
       <div class="row">
@@ -90,7 +90,7 @@
         <summary class="muted">How do I get these?</summary>
         <ol class="muted">
           <li>Database URL: <code>turso db show &lt;db-name&gt; --url</code> (the same value as Pandora's <code>DATABASE_URL</code>).</li>
-          <li>Read-only token: <code>turso db tokens create &lt;db-name&gt; --read-only</code></li>
+          <li>Token: <code>turso db tokens create &lt;db-name&gt;</code> (a <code>--read-only</code> token works too, but then BOMs can only be viewed)</li>
         </ol>
         <p class="note">The token is stored only in Forma's local database on this PC. It is sent only to your Turso URL and never shown again.</p>
       </details>
@@ -205,7 +205,7 @@
   }
   .keys {
     display: grid;
-    grid-template-columns: 170px 1fr;
+    grid-template-columns: 170px minmax(0, 1fr);
     gap: 8px 16px;
     align-items: center;
   }

@@ -1,13 +1,27 @@
 <script lang="ts">
   import { revealItemInDir } from "@tauri-apps/plugin-opener";
   import { api, type FileSummary, type ProjectSummary } from "../../lib/api";
-  import { bytes, cm2, cm3, dims, grams, int, matches, money } from "../../lib/format";
+  import { bytes, cm2, cm3, dims, duration, grams, int, matches, money } from "../../lib/format";
+  import { quoteFor } from "../../lib/quote.svelte";
+  import { modelTime } from "../../lib/slicer";
   import { confirmDialog, materialById, materials, toast } from "../../lib/stores.svelte";
   import Icon from "../../lib/ui/Icon.svelte";
   import Viewer from "../../lib/Viewer.svelte";
 
-  let { summary, refresh, onImport }: { summary: ProjectSummary; refresh: () => Promise<void>; onImport: () => void } =
-    $props();
+  let {
+    summary,
+    refresh,
+    onImport,
+    onSlicer,
+  }: {
+    summary: ProjectSummary;
+    refresh: () => Promise<void>;
+    onImport: () => void;
+    /** Load a slicer file for one model (or, without one, for the project). */
+    onSlicer: (f?: FileSummary) => void;
+  } = $props();
+
+  const flow = $derived(quoteFor(summary).flowMm3s);
 
   let selected = $state<Set<number>>(new Set());
   let focused = $state<number | null>(null);
@@ -166,7 +180,8 @@
               <th class="sortable" class:sorted={sortKey === "name"} onclick={() => sortBy("name")}>Model</th>
               <th>Material</th>
               <th class="num sortable" class:sorted={sortKey === "weight"} onclick={() => sortBy("weight")}>Weight</th>
-              <th class="num" title="Weight from your slicer, if you have it">Slicer g</th>
+              <th class="num" title="Weight from your slicer: type it, or load the G-code / sliced 3MF">Slicer g</th>
+              <th class="num" title="Print time per copy. From the slicer file, or ≈ estimated from volume and average flow">Time</th>
               <th class="num sortable" class:sorted={sortKey === "cost"} onclick={() => sortBy("cost")}>Supplier</th>
             </tr>
           </thead>
@@ -218,11 +233,21 @@
                     min="0"
                     step="0.1"
                     placeholder={f.estimate ? f.estimate.weightG.toFixed(1) : "—"}
-                    value={f.slicerWeightG ?? ""}
+                    value={f.slicerWeightG != null ? +f.slicerWeightG.toFixed(2) : ""}
                     aria-label="Slicer weight for {f.name}"
                     onchange={(e) => setSlicer(f, e.currentTarget.value)}
                     onkeydown={(e) => e.key === "Enter" && e.currentTarget.blur()}
+                    title={f.slicerSource ?? ""}
                   />
+                  <button class="icon sm ghost load" title="Load slicer file for {f.name}" aria-label="Load slicer file" onclick={() => onSlicer(f)}>
+                    <Icon name="layers" size={12} />
+                  </button>
+                </td>
+                <td class="num time">
+                  {#if f.weightG != null}
+                    {@const t = modelTime(f, flow)}
+                    <span class:est={t.estimated} title={t.estimated ? "Estimated from volume ÷ average flow. Load the slicer file for the real time." : (f.slicerSource ?? "")}>{t.s ? duration(t.s) : "—"}</span>
+                  {:else}<span class="faint">—</span>{/if}
                 </td>
                 <td class="num">
                   {#if f.supplierCost != null}{money(f.supplierCost)}
@@ -231,7 +256,7 @@
                 </td>
               </tr>
             {:else}
-              <tr><td colspan="5" class="faint center">No models match “{query}”</td></tr>
+              <tr><td colspan="6" class="faint center">No models match “{query}”</td></tr>
             {/each}
           </tbody>
         </table>
@@ -297,6 +322,22 @@
               </div>
             </div>
 
+            <div class="slicer-box">
+              {#if current.slicerSource}
+                {@const t = modelTime(current, flow)}
+                <Icon name="layers" size={14} />
+                <div class="grow two">
+                  <span>{current.slicerSource}</span>
+                  <span class="faint">{grams(current.slicerWeightG ?? 0)}{t.s ? ` · ${duration(t.s)}` : ""} per copy</span>
+                </div>
+                <button class="sm ghost" onclick={() => onSlicer(current)}>Replace</button>
+              {:else}
+                <Icon name="layers" size={14} />
+                <span class="grow muted">Load the sliced G-code or 3MF for exact weight and print time.</span>
+                <button class="sm" onclick={() => onSlicer(current)}>Load slicer file</button>
+              {/if}
+            </div>
+
             <h3>Geometry</h3>
             <div class="kv">
               <span>Size</span><span>{dims(sz)}</span>
@@ -310,7 +351,7 @@
             {/if}
             <p class="note">
               Model volume is the solid geometry. Weight is the estimated filament, including walls, infill, overlap and adhesion.
-              Supports aren't included. Enter the slicer's weight to override it.
+              Supports aren't included. Type the slicer's weight, or load its G-code / sliced 3MF for the exact weight and print time.
             </p>
           {/if}
         </div>
@@ -323,7 +364,7 @@
   .layout {
     height: 100%;
     display: grid;
-    grid-template-columns: 1fr 380px;
+    grid-template-columns: minmax(0, 1fr) 380px;
     min-height: 0;
   }
   .list {
@@ -390,6 +431,36 @@
     content: "~";
     color: var(--faint);
   }
+  .load {
+    width: 22px;
+    height: 22px;
+    margin-left: 2px;
+    opacity: 0;
+    vertical-align: middle;
+  }
+  tr:hover .load,
+  .load:focus-visible {
+    opacity: 1;
+  }
+  .time {
+    white-space: nowrap;
+    font-size: 12.5px;
+  }
+  .slicer-box {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 12px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--surface);
+    font-size: 12.5px;
+  }
+  .slicer-box .two {
+    display: grid;
+    min-width: 0;
+    line-height: 17px;
+  }
   input.slicer {
     width: 74px;
     height: 28px;
@@ -436,8 +507,9 @@
   }
   .inspector {
     border-left: 1px solid var(--border);
-    overflow: auto;
+    overflow: hidden auto;
     min-height: 0;
+    min-width: 0;
   }
   .viewer-wrap {
     height: 320px;
@@ -446,10 +518,16 @@
   .details {
     padding: 16px;
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 16px;
+  }
+  .details > * {
+    min-width: 0;
   }
   .path {
     max-width: 100%;
+    min-width: 0;
+    overflow: hidden;
     margin: 2px 0 0 -8px;
     color: var(--faint);
     font-weight: 400;

@@ -224,11 +224,11 @@
   .layout {
     height: 100%;
     display: grid;
-    grid-template-columns: 200px 1fr;
+    grid-template-columns: 200px minmax(0, 1fr);
     min-height: 0;
   }
   .layout.with-detail {
-    grid-template-columns: 200px 1fr 360px;
+    grid-template-columns: 200px minmax(0, 1fr) 360px;
   }
   .cats {
     border-right: 1px solid var(--border);

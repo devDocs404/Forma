@@ -1,16 +1,17 @@
 <script lang="ts">
   import { api, type Project } from "../../lib/api";
   import { computeBom } from "../../lib/bom";
-  import BomTable from "../../lib/BomTable.svelte";
+  import BomEditor from "../../lib/BomEditor.svelte";
+  import BomImport from "../../lib/BomImport.svelte";
   import { ago, matches, money } from "../../lib/format";
-  import { go, isPandoraConnected, pandora, syncPandora, toast } from "../../lib/stores.svelte";
+  import { editBom, go, isPandoraConnected, pandora, syncPandora, toast } from "../../lib/stores.svelte";
   import Icon from "../../lib/ui/Icon.svelte";
 
   let { project, refresh }: { project: Project; refresh: () => Promise<void> } = $props();
 
   let query = $state("");
+  let importing = $state(false);
   const linked = $derived(pandora.snapshot?.projects.find((p) => p.id === project.pandoraProjectId) ?? null);
-  const bom = $derived(linked && pandora.snapshot ? computeBom(linked, pandora.snapshot) : null);
 
   const candidates = $derived(
     (pandora.snapshot?.projects ?? []).filter((p) => matches(p.name, query)).map((p) => ({
@@ -19,10 +20,15 @@
     })),
   );
 
-  async function link(id: number | null) {
+  async function link(id: number | null, quiet = false) {
     await api.linkPandoraProject(project.id, id);
-    toast(id == null ? "BOM unlinked" : "BOM linked", "ok");
+    if (!quiet) toast(id == null ? "BOM unlinked" : "BOM linked", "ok");
     refresh();
+  }
+
+  async function createBlank() {
+    const id = await editBom({ op: "createProject", name: project.name, notes: null }, `Created BOM “${project.name}” in Pandora`);
+    if (id != null) await link(id, true);
   }
 </script>
 
@@ -34,40 +40,41 @@
       <p>Link this print project to a Pandora project to see its electronics BOM: stock checks, shortages and ₹ cost next to the printed parts.</p>
       <button class="primary" onclick={() => go({ view: "settings" })}><Icon name="link" size={14} /> Connect Pandora</button>
     </div>
-  {:else if linked && bom}
-    <div class="head">
-      <div>
-        <div class="row">
-          <h2>{linked.name}</h2>
-          <span class="badge" class:ok={linked.status === "built"} class:link={linked.status === "planned"}>{linked.status}</span>
-        </div>
-        <p class="muted small">
-          Electronics BOM from Pandora · synced {pandora.snapshot ? ago(pandora.snapshot.syncedAt) : "never"}
-        </p>
-      </div>
-      <div class="grow"></div>
-      <div class="chips">
-        <div class="stat"><span class="label">Lines</span><span class="value sm">{bom.rows.length}</span></div>
-        <div class="stat"><span class="label">Short</span><span class="value sm" class:warn={bom.shortLines}>{bom.shortLines}</span></div>
-        <div class="stat"><span class="label">BOM cost</span><span class="value sm">{money(bom.cost)}</span></div>
-      </div>
-      <button class="sm ghost" onclick={() => syncPandora()} disabled={pandora.syncing}><Icon name="refresh" size={13} /> Sync</button>
-      <button class="sm" onclick={() => link(null)}>Unlink</button>
+  {:else if linked}
+    <div class="fill fade-in">
+      <BomEditor bom={linked} ondeleted={() => link(null, true)}>
+        {#snippet actions()}
+          <button class="sm ghost" onclick={() => syncPandora()} disabled={pandora.syncing} title="Re-read Pandora"><Icon name="refresh" size={13} /></button>
+          <button class="sm" onclick={() => link(null)}>Unlink</button>
+        {/snippet}
+      </BomEditor>
     </div>
-    <div class="panel table-panel"><BomTable {bom} /></div>
   {:else}
     <div class="picker fade-in">
       <div>
-        <h2>Link an electronics BOM</h2>
-        <p class="muted">Pick the Pandora project that holds this build's components. Its cost is added to the print quote.</p>
+        <h2>Electronics BOM</h2>
+        <p class="muted">Give this build a BOM in Pandora. Its stock check and ₹ cost sit next to the printed parts and add to the quote.</p>
       </div>
       {#if project.pandoraProjectId && !linked}
         <p class="warn-note"><Icon name="alert" size={13} /> The linked Pandora project no longer exists. Pick another.</p>
       {/if}
-      <div class="search">
-        <Icon name="search" size={14} />
-        <input bind:value={query} placeholder="Filter Pandora projects" />
+      <div class="new">
+        <button class="new-opt" onclick={createBlank} disabled={pandora.saving}>
+          <span class="new-icon"><Icon name="plus" size={16} /></span>
+          <span class="left grow"><span class="opt-name">New empty BOM</span><span class="faint">Named “{project.name}”, add parts from inventory</span></span>
+        </button>
+        <button class="new-opt" onclick={() => (importing = true)} disabled={pandora.saving}>
+          <span class="new-icon"><Icon name="upload" size={16} /></span>
+          <span class="left grow"><span class="opt-name">Import a BOM file</span><span class="faint">KiCad / EasyEDA CSV, matched to your stock</span></span>
+        </button>
       </div>
+      {#if candidates.length}
+        <div class="divider faint">or link an existing Pandora BOM</div>
+        <div class="search">
+          <Icon name="search" size={14} />
+          <input bind:value={query} placeholder="Filter Pandora projects" />
+        </div>
+      {/if}
       <div class="options">
         {#each candidates as c (c.p.id)}
           <button class="option" onclick={() => link(c.p.id)}>
@@ -81,12 +88,19 @@
             <Icon name="chevronRight" size={14} />
           </button>
         {:else}
-          <p class="faint">{pandora.snapshot ? "No Pandora projects match." : "Sync Pandora to load its projects."}</p>
+          {#if query}<p class="faint pad">No Pandora BOMs match.</p>{/if}
         {/each}
       </div>
     </div>
   {/if}
 </div>
+
+{#if importing}
+  <BomImport
+    onclose={() => (importing = false)}
+    ondone={(id) => link(id, true)}
+  />
+{/if}
 
 <style>
   .page {
@@ -97,30 +111,8 @@
     padding: 16px 20px;
     min-height: 0;
   }
-  .head {
-    display: flex;
-    align-items: center;
-    gap: 16px;
-  }
-  .small {
-    margin: 2px 0 0;
-    font-size: 12.5px;
-  }
-  .chips {
-    display: flex;
-    gap: 24px;
-    margin-right: 8px;
-  }
-  .value.sm {
-    font-size: 16px;
-    line-height: 22px;
-  }
   .warn {
     color: var(--warn);
-  }
-  .table-panel {
-    min-height: 0;
-    overflow: hidden;
   }
   .picker {
     grid-row: 1 / -1;
@@ -133,6 +125,49 @@
   }
   .picker p {
     margin: 4px 0 0;
+  }
+  .fill {
+    grid-row: 1 / -1;
+    min-height: 0;
+    height: 100%;
+  }
+  .new {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+  }
+  .new-opt {
+    height: auto;
+    padding: 14px;
+    gap: 12px;
+    justify-content: flex-start;
+    font-weight: 400;
+    border-radius: var(--radius-lg);
+  }
+  .new-opt:hover:not(:disabled) {
+    border-color: var(--link);
+  }
+  .new-icon {
+    width: 34px;
+    height: 34px;
+    flex: none;
+    display: grid;
+    place-items: center;
+    border-radius: 8px;
+    background: var(--surface-2);
+    color: var(--ink);
+  }
+  .divider {
+    font-size: 12px;
+    text-align: center;
+    margin-top: 6px;
+  }
+  .pad {
+    padding: 14px;
+    margin: 0;
+  }
+  .options:empty {
+    display: none;
   }
   .options {
     display: grid;

@@ -1,5 +1,5 @@
 // App-wide state: navigation, materials, Pandora inventory, toasts and dialogs.
-import { api, type Material, type PandoraConfig, type Snapshot } from "./api";
+import { api, type BomOp, type Material, type PandoraConfig, type Snapshot } from "./api";
 
 // ---------------- navigation ----------------
 
@@ -59,8 +59,10 @@ export const pandora = $state<{
   snapshot: Snapshot | null;
   config: PandoraConfig | null;
   syncing: boolean;
+  /** A BOM write is in flight. */
+  saving: boolean;
   error: string | null;
-}>({ snapshot: null, config: null, syncing: false, error: null });
+}>({ snapshot: null, config: null, syncing: false, saving: false, error: null });
 
 export async function loadPandora() {
   const [config, snapshot] = await Promise.all([api.pandoraConfig(), api.pandoraSnapshot()]);
@@ -80,6 +82,25 @@ export async function syncPandora(opts: { quiet?: boolean } = {}) {
     if (!opts.quiet) toast(String(e), "error");
   } finally {
     pandora.syncing = false;
+  }
+}
+
+/**
+ * Writes a BOM change to Pandora and swaps in the fresh inventory.
+ * Returns the new BOM id for `createProject`, `undefined` on failure (already toasted).
+ */
+export async function editBom(op: BomOp, done?: string): Promise<number | null | undefined> {
+  pandora.saving = true;
+  try {
+    const res = await api.pandoraBom(op);
+    pandora.snapshot = res.snapshot;
+    if (done) toast(done, "ok");
+    return res.createdId;
+  } catch (e) {
+    toast(String(e), "error");
+    return undefined;
+  } finally {
+    pandora.saving = false;
   }
 }
 

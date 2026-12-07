@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { loadQuoteDefaults } from "./lib/quote.svelte";
   import { onMount } from "svelte";
   import { ago } from "./lib/format";
   import {
@@ -31,6 +32,7 @@
   let now = $state(Date.now());
   onMount(() => {
     loadMaterials();
+    loadQuoteDefaults();
     loadPandora().then(() => {
       if (isPandoraConnected()) syncPandora({ quiet: true });
     });
@@ -287,7 +289,10 @@
     color: var(--warn);
   }
   main {
+    /* Always the stretching row, even on pages without the sub-tab bar. */
+    grid-row: 3;
     min-height: 0;
+    min-width: 0;
     overflow: hidden;
   }
 </style>

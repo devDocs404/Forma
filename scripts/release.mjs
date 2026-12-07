@@ -9,7 +9,7 @@ if (!/^\d+\.\d+\.\d+(-[\w.]+)?$/.test(version ?? "")) {
   console.error("usage: npm run release -- <major.minor.patch>");
   process.exit(2);
 }
-const run = (cmd, args) => execFileSync(cmd, args, { stdio: "inherit", shell: process.platform === "win32" });
+const run = (cmd, args) => execFileSync(cmd, args, { stdio: "inherit" });
 const out = (cmd, args) => execFileSync(cmd, args, { encoding: "utf8" }).trim();
 
 if (out("git", ["status", "--porcelain"])) {

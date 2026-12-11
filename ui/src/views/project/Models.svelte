@@ -127,6 +127,28 @@
     refresh();
   }
 
+  async function setQuantity(f: FileSummary, v: string) {
+    const q = Math.round(Number(v));
+    if (!Number.isFinite(q) || q < 1 || q === f.quantity) return;
+    await api.setFileQuantity(f.id, q);
+    refresh();
+  }
+
+  async function removeOne(f: FileSummary) {
+    const ok = await confirmDialog({
+      title: `Remove ${f.name} from this project?`,
+      message: "Only the project link is removed. The file stays on disk.",
+      confirmLabel: "Remove",
+      danger: true,
+    });
+    if (!ok) return;
+    await api.removeFiles([f.id]);
+    selected.delete(f.id);
+    selected = new Set(selected);
+    toast(`Removed ${f.name}`, "ok");
+    refresh();
+  }
+
   async function setMaterial(f: FileSummary, v: string) {
     await api.setFileMaterial(f.id, v === "" ? null : Number(v));
     refresh();
@@ -234,11 +256,13 @@
           <thead>
             <tr>
               <th class="sortable" class:sorted={sortKey === "name"} onclick={() => sortBy("name")}>Model</th>
+              <th class="num qty-h" title="Copies needed (e.g. 1 shell, 30 shelves)">Qty</th>
               <th>Material</th>
-              <th class="num sortable" class:sorted={sortKey === "weight"} onclick={() => sortBy("weight")}>Weight</th>
+              <th class="num sortable" class:sorted={sortKey === "weight"} onclick={() => sortBy("weight")} title="Weight of one piece">Weight</th>
               <th class="num" title="Weight from your slicer: type it, or load the G-code / sliced 3MF">Slicer g</th>
               <th class="num" title="Print time per copy. From the slicer file, or ≈ estimated from volume and average flow">Time</th>
-              <th class="num sortable" class:sorted={sortKey === "cost"} onclick={() => sortBy("cost")}>Supplier</th>
+              <th class="num sortable" class:sorted={sortKey === "cost"} onclick={() => sortBy("cost")} title="Supplier price for all copies">Supplier</th>
+              <th class="rm-h"><span class="sr">Remove</span></th>
             </tr>
           </thead>
           <tbody>
@@ -273,6 +297,18 @@
                     </span>
                   </div>
                 </div></td>
+                <td class="num" onclick={(e) => e.stopPropagation()}>
+                  <input
+                    class="qty"
+                    type="number"
+                    min="1"
+                    step="1"
+                    value={f.quantity}
+                    aria-label="Quantity of {f.name}"
+                    onchange={(e) => setQuantity(f, e.currentTarget.value)}
+                    onkeydown={(e) => e.key === "Enter" && e.currentTarget.blur()}
+                  />
+                </td>
                 <td onclick={(e) => e.stopPropagation()}>
                   <select
                     class="mini"
@@ -312,20 +348,26 @@
                   {:else}<span class="faint">—</span>{/if}
                 </td>
                 <td class="num">
-                  {#if f.supplierCost != null}{money(f.supplierCost)}
+                  {#if f.supplierCost != null}
+                    <span title={f.quantity > 1 ? `${money(f.supplierCost / f.quantity)} each × ${f.quantity}` : ""}>{money(f.supplierCost)}</span>
                   {:else if f.weightG != null}<span class="faint" title="No supplier rate for this material">no rate</span>
                   {:else}<span class="faint">—</span>{/if}
                 </td>
+                <td class="rm" onclick={(e) => e.stopPropagation()}>
+                  <button class="icon sm ghost" title="Remove {f.name} from project" aria-label="Remove {f.name}" onclick={() => removeOne(f)}>
+                    <Icon name="trash" size={13} />
+                  </button>
+                </td>
               </tr>
             {:else}
-              <tr><td colspan="6" class="faint center">No models match “{query}”</td></tr>
+              <tr><td colspan="8" class="faint center">No models match “{query}”</td></tr>
             {/each}
           </tbody>
         </table>
       </div>
 
       <footer class="totals">
-        <span class="muted">{t.files} models</span>
+        <span class="muted">{t.files} models{t.pieces > t.files ? ` · ${t.pieces} pieces` : ""}</span>
         {#if t.pending}<span class="badge warn"><span class="dot pulse"></span>analysing {t.pending}</span>{/if}
         {#if t.missing}<span class="badge danger">{t.missing} missing</span>{/if}
         {#if t.errors}<span class="badge danger">{t.errors} errors</span>{/if}
@@ -351,6 +393,9 @@
               <button class="sm ghost open-btn" onclick={() => openExternal(current.id)} title="Open in the app Windows uses for .{current.format} files">
                 <Icon name="external" size={12} /> Open
               </button>
+              <button class="sm ghost open-btn danger-text" onclick={() => removeOne(current)} title="Remove from project (file stays on disk)">
+                <Icon name="trash" size={12} /> Remove
+              </button>
             </div>
           </div>
 
@@ -361,16 +406,20 @@
             {@const sz = sizeOf(current)!}
             <div class="big">
               <div class="stat">
-                <span class="label">{current.weightSource === "slicer" ? "Slicer weight" : "Estimated weight"}</span>
+                <span class="label">{current.weightSource === "slicer" ? "Slicer weight" : "Estimated weight"}{current.quantity > 1 ? " · each" : ""}</span>
                 <span class="value">{grams(current.weightG ?? e.weightG)}</span>
+                {#if current.quantity > 1}<span class="sub">{grams((current.weightG ?? e.weightG) * current.quantity)} for {current.quantity}</span>{/if}
                 {#if current.weightSource === "slicer"}
                   <span class="sub">estimate {grams(e.weightG)} · {((e.weightG / current.weightG! - 1) * 100).toFixed(1)}%</span>
                 {/if}
               </div>
               <div class="stat">
-                <span class="label">Supplier quote</span>
+                <span class="label">Supplier quote{current.quantity > 1 ? ` · ${current.quantity} pcs` : ""}</span>
                 <span class="value">{current.supplierCost != null ? money(current.supplierCost) : "—"}</span>
-                <span class="sub">{currentMaterial ? `${currentMaterial.name} · ₹${currentMaterial.supplierRate}/g` : "no material"}</span>
+                <span class="sub">
+                  {currentMaterial ? `${currentMaterial.name} · ₹${currentMaterial.supplierRate}/g` : "no material"}
+                  {#if current.quantity > 1 && current.supplierCost != null}· {money(current.supplierCost / current.quantity)} each{/if}
+                </span>
               </div>
             </div>
 
@@ -579,6 +628,48 @@
   }
   .sub .mono {
     font-size: 11.5px;
+  }
+  input.qty {
+    width: 56px;
+    height: 28px;
+    text-align: right;
+    font-family: var(--mono);
+    font-size: 12.5px;
+    background: transparent;
+    border-color: transparent;
+    padding: 0 6px;
+  }
+  tr:hover input.qty,
+  input.qty:focus {
+    border-color: var(--border);
+    background: var(--bg);
+  }
+  .qty-h {
+    width: 64px;
+  }
+  .rm-h,
+  td.rm {
+    width: 34px;
+    padding-left: 0;
+    padding-right: 6px;
+  }
+  td.rm button {
+    opacity: 0;
+  }
+  tr:hover td.rm button,
+  td.rm button:focus-visible {
+    opacity: 1;
+  }
+  td.rm button:hover,
+  .danger-text:hover {
+    color: var(--danger);
+  }
+  .sr {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
   }
   select.mini {
     height: 28px;

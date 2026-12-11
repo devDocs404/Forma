@@ -81,12 +81,13 @@
   {#if parts.length}
     <h2>Printed parts</h2>
     <table class="detail">
-      <thead><tr><th>Part</th><th>Material</th><th class="num">Weight</th><th class="num">Print time</th></tr></thead>
+      <thead><tr><th>Part</th><th>Material</th><th class="num">Qty</th><th class="num">Weight each</th><th class="num">Print time each</th></tr></thead>
       <tbody>
         {#each parts as f (f.id)}
           <tr>
             <td>{f.name.replace(/\.[^.]+$/, "")}</td>
             <td>{materialById(f.effectiveMaterialId)?.name ?? "—"}</td>
+            <td class="num">{f.quantity}</td>
             <td class="num">{grams(f.weightG!)}</td>
             <td class="num">{f.slicerTimeS ? duration(f.slicerTimeS) : "—"}</td>
           </tr>

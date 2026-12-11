@@ -79,6 +79,8 @@ export interface FileRecord {
   /** Print time per copy from a slicer file, seconds. */
   slicerTimeS: number | null;
   slicerSource: string | null;
+  /** Copies of this model the project needs. */
+  quantity: number;
   addedAt: number;
   analyzedAt: number | null;
 }
@@ -141,6 +143,7 @@ export interface FileSummary extends FileRecord {
   estimate: Estimate | null;
   weightG: number | null;
   weightSource: "slicer" | "estimate" | null;
+  /** For the whole line: quantity × one piece. */
   filamentCost: number | null;
   supplierCost: number | null;
 }
@@ -158,6 +161,8 @@ export interface MaterialTotal {
 
 export interface Totals {
   files: number;
+  /** Printed pieces: the sum of every model's quantity. */
+  pieces: number;
   analyzed: number;
   pending: number;
   errors: number;
@@ -305,6 +310,7 @@ export const api = {
   readTextFile: (path: string) => invoke<string>("read_text_file", { path }),
   getSetting: (key: string) => invoke<string | null>("get_setting", { key }),
   putSetting: (key: string, value: string) => invoke<void>("put_setting", { key, value }),
+  setFileQuantity: (id: number, quantity: number) => invoke<void>("set_file_quantity", { id, quantity }),
   setSlicerWeight: (id: number, grams: number | null) =>
     invoke<void>("set_slicer_weight", { id, grams }),
   checkFiles: (projectId: number) => invoke<number>("check_files", { projectId }),

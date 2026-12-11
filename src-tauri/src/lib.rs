@@ -85,6 +85,7 @@ pub fn run() {
             commands::open_data_dir,
             commands::set_file_material,
             commands::set_slicer_weight,
+            commands::set_file_quantity,
             commands::link_pandora_project,
             commands::pandora_config,
             commands::pandora_save_config,

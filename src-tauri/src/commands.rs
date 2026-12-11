@@ -240,6 +240,11 @@ pub async fn get_mesh(state: State<'_, AppState>, file_id: i64) -> CmdResult<Res
 }
 
 #[tauri::command]
+pub async fn set_file_quantity(state: State<'_, AppState>, id: i64, quantity: i64) -> CmdResult<()> {
+    with_db(&state, |db| db.set_file_quantity(id, quantity))
+}
+
+#[tauri::command]
 pub async fn set_slicer_weight(state: State<'_, AppState>, id: i64, grams: Option<f64>) -> CmdResult<()> {
     with_db(&state, |db| db.set_slicer_weight(id, grams))
 }

@@ -79,6 +79,10 @@ r#"
 ALTER TABLE files ADD COLUMN slicer_time_s REAL;
 ALTER TABLE files ADD COLUMN slicer_source TEXT;
 ALTER TABLE projects ADD COLUMN quote_json TEXT;
+"#,
+// v4: how many copies of each model the project needs.
+r#"
+ALTER TABLE files ADD COLUMN quantity INTEGER NOT NULL DEFAULT 1;
 "#];
 
 pub struct Db {
@@ -88,7 +92,7 @@ pub struct Db {
 const PROJECT_COLS: &str = "p.id, p.name, p.description, p.notes, p.archived, p.material_id, p.settings_json, \
      p.created_at, p.updated_at, (SELECT COUNT(*) FROM files f WHERE f.project_id = p.id), p.pandora_project_id,      p.quote_json";
 const FILE_COLS: &str = "id, project_id, path, name, format, size_bytes, mtime_ms, hash, status, error, \
-     stats_json, material_id, added_at, analyzed_at, slicer_weight_g, slicer_time_s, slicer_source";
+     stats_json, material_id, added_at, analyzed_at, slicer_weight_g, slicer_time_s, slicer_source, quantity";
 const MATERIAL_COLS: &str =
     "id, name, kind, brand, color, density, spool_weight_g, spool_price, remaining_g, is_default, supplier_rate";
 
@@ -131,6 +135,7 @@ fn file_from_row(r: &Row) -> rusqlite::Result<FileRecord> {
         slicer_weight_g: r.get(14)?,
         slicer_time_s: r.get(15)?,
         slicer_source: r.get(16)?,
+        quantity: r.get(17)?,
     })
 }
 
@@ -384,6 +389,13 @@ impl Db {
     }
 
     /// Manual slicer weight. Clearing it also clears the slicer time and source.
+    /// Copies of this model the project needs (1–100 000).
+    pub fn set_file_quantity(&self, id: i64, quantity: i64) -> Result<()> {
+        let q = quantity.clamp(1, 100_000);
+        self.conn.execute("UPDATE files SET quantity = ?2 WHERE id = ?1", params![id, q])?;
+        Ok(())
+    }
+
     pub fn set_slicer_weight(&self, id: i64, grams: Option<f64>) -> Result<()> {
         let grams = grams.filter(|g| g.is_finite() && *g > 0.0);
         if grams.is_some() {

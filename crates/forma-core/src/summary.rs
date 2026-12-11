@@ -52,6 +52,8 @@ pub struct MaterialTotal {
 #[serde(rename_all = "camelCase")]
 pub struct Totals {
     pub files: usize,
+    /// Printed pieces: the sum of every model's quantity.
+    pub pieces: i64,
     pub analyzed: usize,
     pub pending: usize,
     pub errors: usize,
@@ -97,6 +99,9 @@ fn summarize(project: Project, records: Vec<FileRecord>, materials: &HashMap<i64
             continue;
         }
         t.files += 1;
+        let qty = file.quantity.max(1);
+        t.pieces += qty;
+        let q = qty as f64;
         match file.status {
             FileStatus::Ready => t.analyzed += 1,
             FileStatus::Pending => t.pending += 1,
@@ -113,9 +118,10 @@ fn summarize(project: Project, records: Vec<FileRecord>, materials: &HashMap<i64
             (None, Some(e)) => (Some(e.weight_g), Some(WeightSource::Estimate)),
             _ => (None, None),
         };
-        let filament_cost = weight.map(|w| w * mat.map_or(0.0, Material::cost_per_gram));
+        // Weight is per piece; costs are for the whole line (quantity × piece).
+        let filament_cost = weight.map(|w| w * q * mat.map_or(0.0, Material::cost_per_gram));
         let rate = mat.map_or(0.0, |m| m.supplier_rate);
-        let supplier_cost = weight.filter(|_| rate > 0.0).map(|w| w * rate);
+        let supplier_cost = weight.filter(|_| rate > 0.0).map(|w| w * q * rate);
 
         if let (Some(w), Some(e)) = (file.slicer_weight_g, &est) {
             t.slicer_files += 1;
@@ -123,8 +129,8 @@ fn summarize(project: Project, records: Vec<FileRecord>, materials: &HashMap<i64
             t.slicer_estimate_g += e.weight_g;
         }
         if let Some(w) = weight {
-            t.volume_mm3 += est.as_ref().map_or(0.0, |e| e.geometric_volume_mm3);
-            t.weight_g += w;
+            t.volume_mm3 += est.as_ref().map_or(0.0, |e| e.geometric_volume_mm3) * q;
+            t.weight_g += w * q;
             t.filament_cost += filament_cost.unwrap_or(0.0);
             match supplier_cost {
                 Some(c) => t.supplier_cost += c,
@@ -140,7 +146,7 @@ fn summarize(project: Project, records: Vec<FileRecord>, materials: &HashMap<i64
                 supplier_cost: 0.0,
                 files: 0,
             });
-            m.weight_g += w;
+            m.weight_g += w * q;
             m.filament_cost += filament_cost.unwrap_or(0.0);
             m.supplier_cost += supplier_cost.unwrap_or(0.0);
             m.files += 1;
@@ -198,6 +204,35 @@ mod tests {
     use crate::analysis::Analysis;
     use crate::mesh::tests::cube;
     use std::path::Path;
+
+    #[test]
+    fn quantity_multiplies_line_costs_and_totals() {
+        let db = Db::open_in_memory().unwrap();
+        let p = db.create_project("Drawer").unwrap(); // default PLA, ₹5/g
+        let shell = db.add_file(p.id, Path::new("shell.stl")).unwrap().unwrap();
+        let shelf = db.add_file(p.id, Path::new("shelf.stl")).unwrap().unwrap();
+        for f in [&shell, &shelf] {
+            db.set_analysis(f.id, &Analysis { hash: "h".into(), stats: cube(10.0, 10.0, 10.0).stats(), size_bytes: 1, mtime_ms: 1 })
+                .unwrap();
+        }
+        db.set_slicer_weight(shell.id, Some(100.0)).unwrap();
+        db.set_slicer_weight(shelf.id, Some(10.0)).unwrap();
+        db.set_file_quantity(shelf.id, 30).unwrap();
+
+        let s = project_summary(&db, p.id).unwrap();
+        let shelf_row = s.files.iter().find(|f| f.file.id == shelf.id).unwrap();
+        assert_eq!(shelf_row.file.quantity, 30);
+        assert_eq!(shelf_row.weight_g, Some(10.0)); // per piece
+        assert!((shelf_row.supplier_cost.unwrap() - 30.0 * 10.0 * 5.0).abs() < 1e-9); // whole line
+        assert_eq!(s.totals.files, 2);
+        assert_eq!(s.totals.pieces, 31);
+        assert!((s.totals.weight_g - (100.0 + 300.0)).abs() < 1e-9);
+        assert!((s.totals.supplier_cost - 400.0 * 5.0).abs() < 1e-9);
+        assert!((s.by_material[0].weight_g - 400.0).abs() < 1e-9);
+
+        db.set_file_quantity(shelf.id, 0).unwrap(); // clamped to 1
+        assert_eq!(db.get_file(shelf.id).unwrap().quantity, 1);
+    }
 
     #[test]
     fn cad_files_are_listed_but_not_counted() {

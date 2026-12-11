@@ -74,6 +74,8 @@ pub struct FileRecord {
     pub slicer_time_s: Option<f64>,
     /// Slicer file the weight/time came from ("Cura · Base.gcode").
     pub slicer_source: Option<String>,
+    /// Copies of this model the project needs (a drawer: 1 shell, 30 shelves).
+    pub quantity: i64,
     pub added_at: i64,
     pub analyzed_at: Option<i64>,
 }

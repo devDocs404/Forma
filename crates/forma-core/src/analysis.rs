@@ -37,6 +37,8 @@ pub fn analyze_file(path: &Path, cache: &GeometryCache) -> Result<Analysis> {
     }
 
     let (size_bytes, mtime_ms) = file_fingerprint(path)?;
+    // Parsing and the wall check need several times the file size: cap how many run at once.
+    let _permit = crate::memgate::acquire(size_bytes as u64);
     let bytes = std::fs::read(path)?;
     let hash = blake3::hash(&bytes).to_hex().to_string();
 

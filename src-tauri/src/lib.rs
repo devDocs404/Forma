@@ -71,6 +71,15 @@ pub fn run() {
             app.manage(state);
             Ok(())
         })
+        // Minimised: let WebView2 trim its memory. Restored: back to normal.
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::Resized(_) = event {
+                let low = window.is_minimized().unwrap_or(false);
+                if let Some(w) = window.app_handle().get_webview_window(window.label()) {
+                    memory::set_low(&w, low);
+                }
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             commands::project_overviews,
             commands::list_projects,
@@ -109,4 +118,29 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running Forma");
+}
+
+mod memory {
+    /// Sets WebView2's memory target. Low makes it drop caches and page out what it can;
+    /// it takes effect only while the window is hidden or minimised. Older WebView2
+    /// runtimes without the API are left alone.
+    #[cfg(windows)]
+    pub fn set_low(w: &tauri::WebviewWindow, low: bool) {
+        use webview2_com::Microsoft::Web::WebView2::Win32::{
+            ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
+            COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+        };
+        use windows_core::Interface;
+        let level = if low { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW } else { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL };
+        let _ = w.with_webview(move |wv| unsafe {
+            if let Ok(core) = wv.controller().CoreWebView2() {
+                if let Ok(c19) = core.cast::<ICoreWebView2_19>() {
+                    let _ = c19.SetMemoryUsageTargetLevel(level);
+                }
+            }
+        });
+    }
+
+    #[cfg(not(windows))]
+    pub fn set_low(_: &tauri::WebviewWindow, _: bool) {}
 }

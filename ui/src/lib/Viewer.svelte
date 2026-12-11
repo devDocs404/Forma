@@ -7,36 +7,70 @@
 
   type Walls = { minMm: number; preferredMm: number; scale: number };
   let { fileId, color, walls }: { fileId: number | null; color?: string; walls?: Walls } = $props();
-  let wallsBusy = $state(false);
-  const thickCache = new Map<number, Float32Array>();
 
   let host: HTMLDivElement;
   let viewer = $state.raw<ModelViewer | null>(null);
   let loading = $state(false);
   let error = $state<string | null>(null);
+  let wallsError = $state<string | null>(null);
+  let wallsBusy = $state(false);
   let wireframe = $state(false);
   let ortho = $state(false);
   let grid = $state(true);
   let bbox = $state(false);
+  let full = $state(false);
   let loadToken = 0;
+  let wallsToken = 0;
+  /** Bumped each time a model is (re)built, so wall colours are re-applied to the new mesh. */
+  let shown = $state<{ id: number; n: number } | null>(null);
 
-  // Meshes already fetched this session: switching back is instant.
-  const cache = new Map<number, Float32Array>();
-  const MAX_CACHED = 12;
+  // Recently viewed meshes and wall maps, so switching back is instant. Least recently
+  // used entries go first once the total passes the budget; the one on screen always stays.
+  const BUDGET_BYTES = 64 * 1024 * 1024;
+  const cache = new Map<string, Float32Array>();
+  const pending = new Map<string, Promise<Float32Array>>();
+  let cachedBytes = 0;
+
+  function remember(key: string, data: Float32Array) {
+    const old = cache.get(key);
+    if (old) cachedBytes -= old.byteLength;
+    cache.delete(key);
+    cache.set(key, data);
+    cachedBytes += data.byteLength;
+    for (const [k, v] of cache) {
+      if (cachedBytes <= BUDGET_BYTES) break;
+      if (k === key || k === `m${fileId}` || k === `t${fileId}`) continue;
+      cache.delete(k);
+      cachedBytes -= v.byteLength;
+    }
+  }
+
+  function cached(key: string, load: () => Promise<Float32Array>): Promise<Float32Array> {
+    const hit = cache.get(key);
+    if (hit) {
+      cache.delete(key); // move to most-recently-used
+      cache.set(key, hit);
+      return Promise.resolve(hit);
+    }
+    let p = pending.get(key);
+    if (!p) {
+      p = load()
+        .then((d) => (remember(key, d), d))
+        .finally(() => pending.delete(key));
+      pending.set(key, p);
+    }
+    return p;
+  }
 
   onMount(() => {
     viewer = new ModelViewer(host);
-    return () => viewer?.dispose();
+    return () => {
+      viewer?.dispose();
+      viewer = null;
+      cache.clear();
+      cachedBytes = 0;
+    };
   });
-
-  async function fetchMesh(id: number) {
-    const hit = cache.get(id);
-    if (hit) return hit;
-    const m = await api.getMesh(id);
-    cache.set(id, m);
-    if (cache.size > MAX_CACHED) cache.delete(cache.keys().next().value!);
-    return m;
-  }
 
   $effect(() => {
     const id = fileId;
@@ -46,53 +80,59 @@
     error = null;
     if (id == null) {
       viewer.clear();
+      shown = null;
+      loading = false;
       return;
     }
-    loading = !cache.has(id);
-    fetchMesh(id)
+    loading = !cache.has(`m${id}`);
+    cached(`m${id}`, () => api.getMesh(id))
       .then((positions) => {
         if (token !== loadToken || !viewer) return; // a newer selection won
         viewer.clear();
         viewer.setModel(id, positions, c);
         viewer.setWireframe(wireframe);
         viewer.setBoundingBox(bbox);
-        shownId = id;
+        shown = { id, n: token };
       })
       .catch((e) => token === loadToken && (error = String(e)))
       .finally(() => token === loadToken && (loading = false));
   });
 
-  // Thin-wall colouring: fetched per model on first use, then cached for the session.
-  let shownId = $state<number | null>(null);
+  // Thin-wall colouring: measured once per model, then cached with the meshes.
   $effect(() => {
-    const id = shownId;
+    const s = shown;
     const on = viewerPrefs.walls;
     const w = walls;
-    if (!viewer || id == null || id !== fileId) return;
+    const v = viewer;
+    const token = ++wallsToken;
+    wallsError = null;
+    wallsBusy = false;
+    if (!v || !s) return;
     if (!on || !w) {
-      viewer.setThickness(id, null);
+      v.setThickness(s.id, null);
       return;
     }
-    const hit = thickCache.get(id);
-    if (hit) {
-      viewer.setThickness(id, hit, w.minMm, w.preferredMm, w.scale);
-      return;
-    }
-    wallsBusy = true;
-    api
-      .getThicknessMap(id)
+    wallsBusy = !cache.has(`t${s.id}`);
+    cached(`t${s.id}`, () => api.getThicknessMap(s.id))
       .then((map) => {
-        thickCache.set(id, map);
-        if (viewerPrefs.walls && shownId === id) viewer?.setThickness(id, map, w.minMm, w.preferredMm, w.scale);
+        if (token === wallsToken) v.setThickness(s.id, map, w.minMm, w.preferredMm, w.scale);
       })
-      .catch((e) => (error = String(e)))
-      .finally(() => (wallsBusy = false));
+      .catch((e) => token === wallsToken && (wallsError = String(e)))
+      .finally(() => token === wallsToken && (wallsBusy = false));
   });
 
   $effect(() => viewer?.setWireframe(wireframe));
   $effect(() => viewer?.setOrthographic(ortho));
   $effect(() => viewer?.setGrid(grid));
   $effect(() => viewer?.setBoundingBox(bbox));
+
+  function onKey(e: KeyboardEvent) {
+    if (full && e.key === "Escape") {
+      e.preventDefault();
+      e.stopImmediatePropagation(); // don't also clear the model selection
+      full = false;
+    }
+  }
 
   const views: [ViewName, string][] = [
     ["iso", "3D"],
@@ -105,7 +145,9 @@
   ];
 </script>
 
-<div class="viewer">
+<svelte:window onkeydowncapture={onKey} />
+
+<div class="viewer" class:full>
   <div class="canvas" bind:this={host}></div>
 
   <div class="bar top">
@@ -115,7 +157,7 @@
       {/each}
     </div>
     <div class="group">
-      <button onclick={() => viewer?.fit()} title="Fit to screen"><Icon name="fit" size={13} /></button>
+      <button onclick={() => viewer?.fit()} title="Fit model in view"><Icon name="target" size={13} /></button>
       <button class:on={ortho} onclick={() => (ortho = !ortho)} title="Orthographic">Ortho</button>
       <button class:on={wireframe} onclick={() => (wireframe = !wireframe)} title="Wireframe"><Icon name="wire" size={13} /></button>
       <button class:on={grid} onclick={() => (grid = !grid)} title="Grid & axes"><Icon name="grid" size={13} /></button>
@@ -123,12 +165,16 @@
       {#if walls}
         <button class:on={viewerPrefs.walls} onclick={() => (viewerPrefs.walls = !viewerPrefs.walls)} title="Colour thin walls">Walls</button>
       {/if}
+      <button class:on={full} onclick={() => (full = !full)} title={full ? "Exit full screen (Esc)" : "Full screen"}>
+        <Icon name={full ? "shrink" : "expand"} size={13} />
+      </button>
     </div>
   </div>
 
-  {#if walls && viewerPrefs.walls}
+  {#if walls && viewerPrefs.walls && shown}
     <div class="legend">
-      {#if wallsBusy}<span class="spinner sm"></span> Measuring…
+      {#if wallsBusy}<span class="spinner sm"></span> Measuring walls…
+      {:else if wallsError}<span class="err-text" title={wallsError}>Couldn't measure walls</span>
       {:else}
         <span><i style:background="#f04545"></i>under {walls.minMm} mm</span>
         <span><i style:background="#f59e1a"></i>under {walls.preferredMm} mm</span>
@@ -144,6 +190,14 @@
 </div>
 
 <style>
+  .viewer.full {
+    position: fixed;
+    inset: 0;
+    z-index: 100;
+  }
+  .err-text {
+    color: var(--danger, #f04545);
+  }
   .legend {
     position: absolute;
     left: 8px;

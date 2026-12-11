@@ -46,9 +46,17 @@ impl GeometryCache {
         if let Ok(b) = fs::read(&path) {
             return Ok(b);
         }
-        let raw = self.load_mesh_bytes(hash)?;
-        let positions: Vec<f32> =
-            raw.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
+        let mesh_path = self.mesh_path(hash);
+        let size = fs::metadata(&mesh_path)?.len();
+        let _permit = crate::memgate::acquire(size);
+        // Another request may have built it while this one waited.
+        if let Ok(b) = fs::read(&path) {
+            return Ok(b);
+        }
+        let positions: Vec<f32> = {
+            let raw = fs::read(&mesh_path)?;
+            raw.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect()
+        };
         let out: Vec<u8> = crate::thickness::per_triangle(&positions, inverted)
             .into_iter()
             .flat_map(f32::to_le_bytes)

@@ -9,6 +9,7 @@ pub mod cache;
 pub mod db;
 pub mod error;
 pub mod estimate;
+pub mod memgate;
 pub mod mesh;
 pub mod model;
 pub mod pandora;

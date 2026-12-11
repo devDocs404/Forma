@@ -311,6 +311,7 @@ pub async fn read_slicer_files(
             .map(|path| {
                 let p = PathBuf::from(&path);
                 let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let _permit = forma_core::memgate::acquire(std::fs::metadata(&p).map_or(0, |m| m.len()));
                 match slicer::parse_file(&p) {
                     Ok(report) => {
                         let assignments = slicer::match_models(&report, &name, &models);

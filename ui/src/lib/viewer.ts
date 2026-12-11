@@ -28,9 +28,11 @@ export class ModelViewer {
   private material: THREE.MeshStandardMaterial;
   private resizeObs: ResizeObserver;
   private frame = 0;
+  private disposed = false;
 
   constructor(private host: HTMLElement) {
-    this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
+    // "default" lets laptops stay on the integrated GPU instead of waking the dedicated one.
+    this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "default" });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     host.appendChild(this.renderer.domElement);
 
@@ -54,6 +56,9 @@ export class ModelViewer {
       metalness: 0.05,
       roughness: 0.6,
       side: THREE.DoubleSide,
+      // Facet normals come from the shader, so meshes need no normal buffer (saves a
+      // copy the size of the mesh in RAM and on the GPU) and still look faceted like a slicer.
+      flatShading: true,
     });
 
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
@@ -66,7 +71,7 @@ export class ModelViewer {
   }
 
   requestRender() {
-    if (this.frame) return;
+    if (this.frame || this.disposed) return;
     this.frame = requestAnimationFrame(() => {
       this.frame = 0;
       this.renderer.render(this.scene, this.camera);
@@ -98,7 +103,6 @@ export class ModelViewer {
     this.removeModel(id);
     const geom = new THREE.BufferGeometry();
     geom.setAttribute("position", new THREE.BufferAttribute(positions, 3));
-    geom.computeVertexNormals(); // non-indexed → flat facets, like a slicer
     geom.computeBoundingBox();
     const bb = geom.boundingBox!;
     const mat = this.material.clone();
@@ -143,19 +147,26 @@ export class ModelViewer {
     const mat = m.material as THREE.MeshStandardMaterial;
     const geom = m.geometry;
     if (!map) {
-      geom.deleteAttribute("color");
+      if (geom.getAttribute("color")) {
+        // Frees the colour buffer on the GPU too; positions re-upload on the next frame.
+        geom.dispose();
+        geom.deleteAttribute("color");
+      }
       mat.vertexColors = false;
       mat.color.setHex(m.userData.color ?? 0x5aa9e6);
     } else {
       const tris = geom.getAttribute("position").count / 3;
-      const colors = new Float32Array(tris * 9);
-      const red = [0.94, 0.27, 0.27], amber = [0.96, 0.62, 0.1], ok = [0.62, 0.64, 0.66], unknown = [0.42, 0.42, 0.44];
+      // One byte per channel (normalised): a quarter of the memory of float colours.
+      const colors = new Uint8Array(tris * 9);
+      const red = [240, 69, 69], amber = [245, 158, 26], ok = [158, 163, 168], unknown = [107, 107, 112];
+      const s = scale > 0 ? scale : 1;
       for (let i = 0; i < tris; i++) {
         const t = i < map.length ? map[i] : -1;
-        const c = t < 0 ? unknown : t * scale < minMm ? red : t * scale < preferredMm ? amber : ok;
+        const c = !(t >= 0) ? unknown : t * s < minMm ? red : t * s < preferredMm ? amber : ok;
         for (let v = 0; v < 3; v++) colors.set(c, i * 9 + v * 3);
       }
-      geom.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+      if (geom.getAttribute("color")) geom.dispose(); // drop the old colour buffer
+      geom.setAttribute("color", new THREE.BufferAttribute(colors, 3, true));
       mat.vertexColors = true;
       mat.color.setHex(0xffffff);
     }
@@ -240,11 +251,21 @@ export class ModelViewer {
   }
 
   dispose() {
+    if (this.disposed) return;
+    this.disposed = true;
     cancelAnimationFrame(this.frame);
+    this.frame = 0;
     this.resizeObs.disconnect();
     this.clear();
+    this.boxHelper?.dispose();
+    this.grid.dispose();
+    this.axes.dispose();
+    this.material.dispose();
     this.controls.dispose();
+    this.renderer.renderLists.dispose();
     this.renderer.dispose();
+    // Give the GPU context back now instead of whenever the browser gets round to it.
+    this.renderer.forceContextLoss();
     this.renderer.domElement.remove();
   }
 }

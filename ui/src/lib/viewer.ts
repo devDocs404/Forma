@@ -104,6 +104,7 @@ export class ModelViewer {
     const mat = this.material.clone();
     if (color) mat.color.set(color);
     const mesh = new THREE.Mesh(geom, mat);
+    mesh.userData.color = mat.color.getHex();
     mesh.position.set(-(bb.min.x + bb.max.x) / 2, -(bb.min.y + bb.max.y) / 2, -bb.min.z);
     this.models.set(id, mesh);
     this.scene.add(mesh);
@@ -129,6 +130,36 @@ export class ModelViewer {
   setVisible(id: number, visible: boolean) {
     const m = this.models.get(id);
     if (m) m.visible = visible;
+    this.requestRender();
+  }
+
+  /**
+   * Thin-wall colouring. `map` holds one thickness (mm, -1 = unknown) per triangle;
+   * red under `minMm`, amber under `preferredMm`, neutral grey elsewhere. `null` restores the material colour.
+   */
+  setThickness(id: number, map: Float32Array | null, minMm = 1.2, preferredMm = 1.6, scale = 1) {
+    const m = this.models.get(id);
+    if (!m) return;
+    const mat = m.material as THREE.MeshStandardMaterial;
+    const geom = m.geometry;
+    if (!map) {
+      geom.deleteAttribute("color");
+      mat.vertexColors = false;
+      mat.color.setHex(m.userData.color ?? 0x5aa9e6);
+    } else {
+      const tris = geom.getAttribute("position").count / 3;
+      const colors = new Float32Array(tris * 9);
+      const red = [0.94, 0.27, 0.27], amber = [0.96, 0.62, 0.1], ok = [0.62, 0.64, 0.66], unknown = [0.42, 0.42, 0.44];
+      for (let i = 0; i < tris; i++) {
+        const t = i < map.length ? map[i] : -1;
+        const c = t < 0 ? unknown : t * scale < minMm ? red : t * scale < preferredMm ? amber : ok;
+        for (let v = 0; v < 3; v++) colors.set(c, i * 9 + v * 3);
+      }
+      geom.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+      mat.vertexColors = true;
+      mat.color.setHex(0xffffff);
+    }
+    mat.needsUpdate = true;
     this.requestRender();
   }
 

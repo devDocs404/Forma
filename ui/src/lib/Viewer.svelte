@@ -3,8 +3,12 @@
   import { api } from "./api";
   import Icon from "./ui/Icon.svelte";
   import { ModelViewer, type ViewName } from "./viewer";
+  import { viewerPrefs } from "./stores.svelte";
 
-  let { fileId, color }: { fileId: number | null; color?: string } = $props();
+  type Walls = { minMm: number; preferredMm: number; scale: number };
+  let { fileId, color, walls }: { fileId: number | null; color?: string; walls?: Walls } = $props();
+  let wallsBusy = $state(false);
+  const thickCache = new Map<number, Float32Array>();
 
   let host: HTMLDivElement;
   let viewer = $state.raw<ModelViewer | null>(null);
@@ -52,9 +56,37 @@
         viewer.setModel(id, positions, c);
         viewer.setWireframe(wireframe);
         viewer.setBoundingBox(bbox);
+        shownId = id;
       })
       .catch((e) => token === loadToken && (error = String(e)))
       .finally(() => token === loadToken && (loading = false));
+  });
+
+  // Thin-wall colouring: fetched per model on first use, then cached for the session.
+  let shownId = $state<number | null>(null);
+  $effect(() => {
+    const id = shownId;
+    const on = viewerPrefs.walls;
+    const w = walls;
+    if (!viewer || id == null || id !== fileId) return;
+    if (!on || !w) {
+      viewer.setThickness(id, null);
+      return;
+    }
+    const hit = thickCache.get(id);
+    if (hit) {
+      viewer.setThickness(id, hit, w.minMm, w.preferredMm, w.scale);
+      return;
+    }
+    wallsBusy = true;
+    api
+      .getThicknessMap(id)
+      .then((map) => {
+        thickCache.set(id, map);
+        if (viewerPrefs.walls && shownId === id) viewer?.setThickness(id, map, w.minMm, w.preferredMm, w.scale);
+      })
+      .catch((e) => (error = String(e)))
+      .finally(() => (wallsBusy = false));
   });
 
   $effect(() => viewer?.setWireframe(wireframe));
@@ -88,8 +120,22 @@
       <button class:on={wireframe} onclick={() => (wireframe = !wireframe)} title="Wireframe"><Icon name="wire" size={13} /></button>
       <button class:on={grid} onclick={() => (grid = !grid)} title="Grid & axes"><Icon name="grid" size={13} /></button>
       <button class:on={bbox} onclick={() => (bbox = !bbox)} title="Bounding box"><Icon name="box" size={13} /></button>
+      {#if walls}
+        <button class:on={viewerPrefs.walls} onclick={() => (viewerPrefs.walls = !viewerPrefs.walls)} title="Colour thin walls">Walls</button>
+      {/if}
     </div>
   </div>
+
+  {#if walls && viewerPrefs.walls}
+    <div class="legend">
+      {#if wallsBusy}<span class="spinner sm"></span> Measuring…
+      {:else}
+        <span><i style:background="#f04545"></i>under {walls.minMm} mm</span>
+        <span><i style:background="#f59e1a"></i>under {walls.preferredMm} mm</span>
+        <span><i style:background="#9ea3a8"></i>OK</span>
+      {/if}
+    </div>
+  {/if}
 
   {#if loading}<div class="overlay"><span class="spinner"></span></div>{/if}
   {#if error}<div class="overlay err">{error}</div>{/if}
@@ -98,6 +144,30 @@
 </div>
 
 <style>
+  .legend {
+    position: absolute;
+    left: 8px;
+    bottom: 8px;
+    display: flex;
+    gap: 10px;
+    align-items: center;
+    padding: 4px 8px;
+    border-radius: 7px;
+    font-size: 11.5px;
+    color: var(--body);
+    background: rgb(17 17 17 / 0.85);
+    border: 1px solid var(--border);
+  }
+  .legend span {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .legend i {
+    width: 9px;
+    height: 9px;
+    border-radius: 2px;
+  }
   .viewer {
     position: relative;
     height: 100%;
@@ -118,6 +188,8 @@
     left: 8px;
     right: 8px;
     display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
     justify-content: space-between;
     pointer-events: none;
   }
@@ -173,6 +245,11 @@
     border: 2px solid var(--border-strong);
     border-top-color: var(--ink);
     animation: spin 0.7s linear infinite;
+  }
+  .spinner.sm {
+    width: 11px;
+    height: 11px;
+    border-width: 1.5px;
   }
   @keyframes spin {
     to {

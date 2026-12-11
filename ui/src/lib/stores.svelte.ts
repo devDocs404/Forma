@@ -76,6 +76,9 @@ export function sectionOf(r: Route): Section {
   }
 }
 
+/** Viewer toggles that should survive switching models. */
+export const viewerPrefs = $state({ walls: false });
+
 // ---------------- materials ----------------
 
 export const materials = $state<{ list: Material[] }>({ list: [] });

@@ -30,6 +30,8 @@ export interface Project {
   materialId: number | null;
   settings: PrintSettings;
   pandoraProjectId: number | null;
+  /** A template: a starting point for new projects, kept out of totals. */
+  isTemplate: boolean;
   quote: Partial<QuoteSettings> | null;
   createdAt: number;
   updatedAt: number;
@@ -287,6 +289,9 @@ export const api = {
   projectOverviews: (includeArchived = false) =>
     invoke<ProjectOverview[]>("project_overviews", { includeArchived }),
   createProject: (name: string) => invoke<Project>("create_project", { name }),
+  duplicateProject: (id: number, name: string, asTemplate: boolean) =>
+    invoke<Project>("duplicate_project", { id, name, asTemplate }),
+  setProjectTemplate: (id: number, isTemplate: boolean) => invoke<void>("set_project_template", { id, isTemplate }),
   updateProject: (p: Pick<Project, "id" | "name" | "description" | "notes" | "archived">) =>
     invoke<Project>("update_project", p),
   setProjectSettings: (id: number, materialId: number | null, settings: PrintSettings) =>
@@ -315,6 +320,9 @@ export const api = {
     invoke<void>("set_slicer_weight", { id, grams }),
   checkFiles: (projectId: number) => invoke<number>("check_files", { projectId }),
   /** Raw triangle soup, 9 floats per triangle. */
+  /** Wall thickness per triangle, mm (-1 = not measured). */
+  getThicknessMap: async (fileId: number) =>
+    new Float32Array(await invoke<ArrayBuffer>("get_thickness_map", { fileId })),
   getMesh: async (fileId: number) =>
     new Float32Array(await invoke<ArrayBuffer>("get_mesh", { fileId })),
   listMaterials: () => invoke<Material[]>("list_materials"),

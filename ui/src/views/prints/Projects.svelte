@@ -23,8 +23,10 @@
   };
 
   const filtered = $derived((items ?? []).filter((o) => matches(`${o.project.name} ${o.project.description}`, query)));
+  const templates = $derived(filtered.filter((o) => o.project.isTemplate));
+  const projects = $derived(filtered.filter((o) => !o.project.isTemplate));
   const grand = $derived(
-    filtered.reduce(
+    projects.reduce(
       (a, o) => {
         const b = bomFor(o);
         return { weight: a.weight + o.totals.weightG, prints: a.prints + o.totals.supplierCost, bom: a.bom + (b?.bom.cost ?? 0) };
@@ -39,6 +41,36 @@
     const p = await api.createProject(name);
     go({ view: "project", id: p.id, tab: "models" });
   }
+
+  async function duplicate(o: ProjectOverview) {
+    menuFor = null;
+    const name = await promptDialog({ title: "Duplicate project", value: `${o.project.name} (copy)`, confirmLabel: "Duplicate" });
+    if (!name) return;
+    const p = await api.duplicateProject(o.project.id, name, false);
+    toast(`Created “${p.name}”`, "ok");
+    load();
+  }
+
+  async function saveAsTemplate(o: ProjectOverview) {
+    menuFor = null;
+    const name = await promptDialog({ title: "Save as template", value: o.project.name, confirmLabel: "Save template" });
+    if (!name) return;
+    await api.duplicateProject(o.project.id, name, true);
+    toast(`Saved template “${name}”. Your project is unchanged.`, "ok");
+    load();
+  }
+
+  /** New project from a template: a full copy, then opened. */
+  async function useTemplate(o: ProjectOverview) {
+    menuFor = null;
+    const name = await promptDialog({ title: `New project from “${o.project.name}”`, placeholder: "Project name", confirmLabel: "Create" });
+    if (!name) return;
+    const p = await api.duplicateProject(o.project.id, name, false);
+    go({ view: "project", id: p.id, tab: "models" });
+  }
+
+  const open = (o: ProjectOverview) =>
+    o.project.isTemplate ? useTemplate(o) : go({ view: "project", id: o.project.id, tab: "models" });
 
   async function rename(o: ProjectOverview) {
     menuFor = null;
@@ -117,20 +149,35 @@
       {/if}
     </div>
   {:else}
+    {#if templates.length}
+      <h3 class="section">Templates <span class="faint">· click one to start a new project from it</span></h3>
+      <div class="grid fade-in">
+        {#each templates as o (o.project.id)}{@render card(o)}{/each}
+      </div>
+      {#if projects.length}<h3 class="section">Projects</h3>{/if}
+    {/if}
     <div class="grid fade-in">
-      {#each filtered as o (o.project.id)}
+      {#each projects as o (o.project.id)}{@render card(o)}{/each}
+    </div>
+  {/if}
+</div>
+
+{#snippet card(o: ProjectOverview)}
         {@const b = bomFor(o)}
         {@const t = o.totals}
         <div
           class="card"
           class:archived={o.project.archived}
+          class:template={o.project.isTemplate}
           role="button"
           tabindex="0"
-          onclick={() => go({ view: "project", id: o.project.id, tab: "models" })}
-          onkeydown={(e) => e.key === "Enter" && go({ view: "project", id: o.project.id, tab: "models" })}
+          title={o.project.isTemplate ? "Start a new project from this template" : ""}
+          onclick={() => open(o)}
+          onkeydown={(e) => e.key === "Enter" && open(o)}
         >
           <div class="head">
             <div class="title truncate">{o.project.name}</div>
+            {#if o.project.isTemplate}<span class="badge link">Template</span>{/if}
             {#if o.project.archived}<span class="badge">Archived</span>{/if}
             <button
               class="sm icon ghost menu-btn"
@@ -142,6 +189,13 @@
             >
             {#if menuFor === o.project.id}
               <div class="menu" role="menu" tabindex="-1" onclick={(e) => e.stopPropagation()} onkeydown={() => {}}>
+                {#if o.project.isTemplate}
+                  <button class="ghost" onclick={() => useTemplate(o)}><Icon name="plus" size={14} /> New project from this</button>
+                  <button class="ghost" onclick={() => { menuFor = null; go({ view: "project", id: o.project.id, tab: "models" }); }}><Icon name="edit" size={14} /> Edit template</button>
+                {:else}
+                  <button class="ghost" onclick={() => duplicate(o)}><Icon name="layers" size={14} /> Duplicate</button>
+                  <button class="ghost" onclick={() => saveAsTemplate(o)}><Icon name="file" size={14} /> Save as template</button>
+                {/if}
                 <button class="ghost" onclick={() => rename(o)}><Icon name="edit" size={14} /> Rename</button>
                 <button class="ghost" onclick={() => toggleArchive(o)}><Icon name="archive" size={14} /> {o.project.archived ? "Unarchive" : "Archive"}</button>
                 <button class="ghost danger" onclick={() => remove(o)}><Icon name="trash" size={14} /> Delete</button>
@@ -188,10 +242,7 @@
             </div>
           {/if}
         </div>
-      {/each}
-    </div>
-  {/if}
-</div>
+{/snippet}
 
 <style>
   .page {
@@ -218,6 +269,25 @@
     display: flex;
     gap: 16px;
     font-size: 12.5px;
+  }
+  .section {
+    margin: 4px 0 10px;
+    font-size: 12px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--body);
+  }
+  .section .faint {
+    text-transform: none;
+    letter-spacing: 0;
+    font-weight: 400;
+  }
+  .grid + .section {
+    margin-top: 22px;
+  }
+  .card.template {
+    border-style: dashed;
   }
   .grid {
     display: grid;

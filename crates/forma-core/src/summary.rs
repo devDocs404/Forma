@@ -235,6 +235,31 @@ mod tests {
     }
 
     #[test]
+    fn duplicate_and_template_copy_models_and_settings() {
+        let mut db = Db::open_in_memory().unwrap();
+        let p = db.create_project("Drawer").unwrap();
+        let f = db.add_file(p.id, Path::new("shelf.stl")).unwrap().unwrap();
+        db.set_analysis(f.id, &Analysis { hash: "h".into(), stats: cube(10.0, 10.0, 10.0).stats(), size_bytes: 1, mtime_ms: 1 })
+            .unwrap();
+        db.set_file_quantity(f.id, 30).unwrap();
+        db.set_slicer_weight(f.id, Some(12.0)).unwrap();
+
+        let t = db.duplicate_project(p.id, "Drawer template", true).unwrap();
+        assert!(t.is_template);
+        let c = db.duplicate_project(t.id, "Drawer #2", false).unwrap();
+        assert!(!c.is_template);
+        let s = project_summary(&db, c.id).unwrap();
+        assert_eq!(s.files.len(), 1);
+        assert_eq!(s.files[0].file.quantity, 30);
+        assert_eq!(s.files[0].weight_g, Some(12.0));
+        assert_eq!(s.totals.pieces, 30);
+        // The original is untouched and separate.
+        db.set_file_quantity(s.files[0].file.id, 5).unwrap();
+        assert_eq!(db.get_file(f.id).unwrap().quantity, 30);
+        assert!(db.duplicate_project(9999, "x", false).is_err());
+    }
+
+    #[test]
     fn cad_files_are_listed_but_not_counted() {
         let db = Db::open_in_memory().unwrap();
         let p = db.create_project("P").unwrap();

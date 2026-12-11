@@ -83,6 +83,10 @@ ALTER TABLE projects ADD COLUMN quote_json TEXT;
 // v4: how many copies of each model the project needs.
 r#"
 ALTER TABLE files ADD COLUMN quantity INTEGER NOT NULL DEFAULT 1;
+"#,
+// v5: projects can be templates (a starting point for new projects).
+r#"
+ALTER TABLE projects ADD COLUMN is_template INTEGER NOT NULL DEFAULT 0;
 "#];
 
 pub struct Db {
@@ -90,7 +94,7 @@ pub struct Db {
 }
 
 const PROJECT_COLS: &str = "p.id, p.name, p.description, p.notes, p.archived, p.material_id, p.settings_json, \
-     p.created_at, p.updated_at, (SELECT COUNT(*) FROM files f WHERE f.project_id = p.id), p.pandora_project_id,      p.quote_json";
+     p.created_at, p.updated_at, (SELECT COUNT(*) FROM files f WHERE f.project_id = p.id), p.pandora_project_id,      p.quote_json, p.is_template";
 const FILE_COLS: &str = "id, project_id, path, name, format, size_bytes, mtime_ms, hash, status, error, \
      stats_json, material_id, added_at, analyzed_at, slicer_weight_g, slicer_time_s, slicer_source, quantity";
 const MATERIAL_COLS: &str =
@@ -111,6 +115,7 @@ fn project_from_row(r: &Row) -> rusqlite::Result<Project> {
         file_count: r.get(9)?,
         pandora_project_id: r.get(10)?,
         quote: r.get::<_, Option<String>>(11)?.and_then(|q| serde_json::from_str(&q).ok()),
+        is_template: r.get(12)?,
     })
 }
 
@@ -255,6 +260,45 @@ impl Db {
             params![name, material, settings, now],
         )?;
         self.get_project(self.conn.last_insert_rowid())
+    }
+
+    /// Copies a project with its models (quantities, materials, slicer data), print settings,
+    /// quote settings and BOM link. `as_template` marks the copy as a template.
+    pub fn duplicate_project(&mut self, id: i64, name: &str, as_template: bool) -> Result<Project> {
+        let now = now_ms();
+        let tx = self.conn.transaction()?;
+        let n = tx.execute(
+            "INSERT INTO projects (name, description, notes, archived, material_id, settings_json,
+                 created_at, updated_at, pandora_project_id, quote_json, is_template)
+             SELECT ?2, description, notes, 0, material_id, settings_json, ?3, ?3,
+                 pandora_project_id, quote_json, ?4
+             FROM projects WHERE id = ?1",
+            params![id, name, now, as_template],
+        )?;
+        if n == 0 {
+            return Err(Error::NotFound(format!("project {id}")));
+        }
+        let new_id = tx.last_insert_rowid();
+        tx.execute(
+            "INSERT INTO files (project_id, path, name, format, size_bytes, mtime_ms, hash, status, error,
+                 stats_json, material_id, added_at, analyzed_at, slicer_weight_g, slicer_time_s,
+                 slicer_source, quantity)
+             SELECT ?2, path, name, format, size_bytes, mtime_ms, hash, status, error,
+                 stats_json, material_id, ?3, analyzed_at, slicer_weight_g, slicer_time_s,
+                 slicer_source, quantity
+             FROM files WHERE project_id = ?1",
+            params![id, new_id, now],
+        )?;
+        tx.commit()?;
+        self.get_project(new_id)
+    }
+
+    pub fn set_project_template(&self, id: i64, is_template: bool) -> Result<()> {
+        self.conn.execute(
+            "UPDATE projects SET is_template = ?2, updated_at = ?3 WHERE id = ?1",
+            params![id, is_template, now_ms()],
+        )?;
+        Ok(())
     }
 
     pub fn update_project(

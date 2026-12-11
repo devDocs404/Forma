@@ -39,6 +39,24 @@ impl GeometryCache {
         Ok(fs::read(self.mesh_path(hash))?)
     }
 
+    /// Per-triangle wall thickness (LE f32, `-1` = not measured), computed on first use
+    /// from the cached mesh and kept as `<blake3>.thick`.
+    pub fn thickness_bytes(&self, hash: &str, inverted: bool) -> Result<Vec<u8>> {
+        let path = self.dir.join(format!("{hash}.thick"));
+        if let Ok(b) = fs::read(&path) {
+            return Ok(b);
+        }
+        let raw = self.load_mesh_bytes(hash)?;
+        let positions: Vec<f32> =
+            raw.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
+        let out: Vec<u8> = crate::thickness::per_triangle(&positions, inverted)
+            .into_iter()
+            .flat_map(f32::to_le_bytes)
+            .collect();
+        write_atomic(&path, &out)?;
+        Ok(out)
+    }
+
     pub fn store(&self, hash: &str, mesh: &Mesh, stats: &MeshStats) -> Result<()> {
         write_atomic(&self.mesh_path(hash), &mesh.to_le_bytes())?;
         write_atomic(&self.stats_path(hash), &serde_json::to_vec(stats)?)?;

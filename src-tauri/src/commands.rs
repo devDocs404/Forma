@@ -68,6 +68,22 @@ pub async fn set_project_settings(
 
 /// Removes the project and its file associations. Source files are never deleted.
 #[tauri::command]
+pub async fn duplicate_project(
+    state: State<'_, AppState>,
+    id: i64,
+    name: String,
+    as_template: bool,
+) -> CmdResult<Project> {
+    let mut db = state.db.lock().map_err(err)?;
+    db.duplicate_project(id, name.trim(), as_template).map_err(err)
+}
+
+#[tauri::command]
+pub async fn set_project_template(state: State<'_, AppState>, id: i64, is_template: bool) -> CmdResult<()> {
+    with_db(&state, |db| db.set_project_template(id, is_template))
+}
+
+#[tauri::command]
 pub async fn delete_project(state: State<'_, AppState>, id: i64) -> CmdResult<()> {
     with_db(&state, |db| db.delete_project(id))
 }
@@ -224,6 +240,20 @@ pub async fn check_files(app: AppHandle, state: State<'_, AppState>, project_id:
     let n = jobs.len();
     spawn_analysis(app, state.db.clone(), state.cache.clone(), jobs);
     Ok(n)
+}
+
+/// Wall thickness per triangle (LE f32, mm; -1 = not measured) for the viewer's thin-wall colouring.
+#[tauri::command]
+pub async fn get_thickness_map(state: State<'_, AppState>, file_id: i64) -> CmdResult<Response> {
+    let file = with_db(&state, |db| db.get_file(file_id))?;
+    let hash = file.hash.ok_or("model isn't analysed yet")?;
+    let inverted = file.stats.as_ref().is_some_and(|s| s.inverted);
+    let cache = state.cache.clone();
+    tauri::async_runtime::spawn_blocking(move || cache.thickness_bytes(&hash, inverted))
+        .await
+        .map_err(err)?
+        .map(Response::new)
+        .map_err(err)
 }
 
 /// Raw little-endian f32 triangle soup for the viewer.

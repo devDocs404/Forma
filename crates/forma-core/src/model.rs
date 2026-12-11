@@ -16,6 +16,8 @@ pub struct Project {
     pub settings: PrintSettings,
     /// Linked Pandora (electronics inventory) project, for its BOM.
     pub pandora_project_id: Option<i64>,
+    /// A template: a starting point for new projects, kept out of totals.
+    pub is_template: bool,
     /// Quote settings (owned by the UI: rates, labour, margin, customer…).
     pub quote: Option<serde_json::Value>,
     pub created_at: i64,

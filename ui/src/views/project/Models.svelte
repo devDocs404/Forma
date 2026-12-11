@@ -4,7 +4,7 @@
   import { bytes, cm2, cm3, dims, duration, grams, int, matches, money } from "../../lib/format";
   import { quoteFor } from "../../lib/quote.svelte";
   import { modelTime } from "../../lib/slicer";
-  import { confirmDialog, materialById, materials, toast } from "../../lib/stores.svelte";
+  import { confirmDialog, materialById, materials, toast, viewerPrefs } from "../../lib/stores.svelte";
   import Icon from "../../lib/ui/Icon.svelte";
   import Viewer from "../../lib/Viewer.svelte";
   import { wallCheck } from "../../lib/walls";
@@ -380,7 +380,15 @@
 
     <aside class="inspector">
       <div class="viewer-wrap">
-        <Viewer fileId={current?.status === "ready" ? current.id : null} color={currentMaterial?.color} />
+        <Viewer
+          fileId={current?.status === "ready" ? current.id : null}
+          color={currentMaterial?.color}
+          walls={{
+            minMm: summary.project.settings.minWallMm,
+            preferredMm: summary.project.settings.preferredWallMm,
+            scale: summary.project.settings.scale,
+          }}
+        />
       </div>
       {#if current}
         <div class="details fade-in">
@@ -464,7 +472,12 @@
             </div>
             {@const w = walls(current)}
             {#if w.level !== "unknown"}
-              <h3>Wall thickness</h3>
+              <h3 class="h-row">
+                Wall thickness
+                <button class="sm ghost show-walls" class:on={viewerPrefs.walls} onclick={() => (viewerPrefs.walls = !viewerPrefs.walls)}>
+                  {viewerPrefs.walls ? "Hide on model" : "Show on model"}
+                </button>
+              </h3>
               <div class="kv">
                 <span>Thinnest wall</span><span class:t-thin={w.minMm != null && w.minMm < summary.project.settings.minWallMm} class:t-warn={w.minMm != null && w.minMm >= summary.project.settings.minWallMm && w.minMm < summary.project.settings.preferredWallMm}>{w.minMm == null ? "over 3 mm" : `${w.minMm.toFixed(2)} mm`}</span>
                 <span>Under {summary.project.settings.minWallMm} mm</span><span class:t-thin={w.level === "thin"}>{(w.belowMin * 100).toFixed(1)}% of surface</span>
@@ -628,6 +641,19 @@
   }
   .sub .mono {
     font-size: 11.5px;
+  }
+  .h-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .show-walls {
+    text-transform: none;
+    letter-spacing: 0;
+    font-weight: 500;
+  }
+  .show-walls.on {
+    color: var(--ink);
   }
   input.qty {
     width: 56px;

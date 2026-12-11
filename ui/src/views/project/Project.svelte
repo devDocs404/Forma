@@ -163,6 +163,7 @@
       <button class="crumb ghost sm" onclick={() => go({ view: "projects" })}>Projects</button>
       <span class="faint">/</span>
       <button class="name ghost sm" ondblclick={rename} title="Double-click to rename">{summary?.project.name ?? "…"}</button>
+      {#if summary?.project.isTemplate}<span class="badge link" title="Editing a template. New projects made from it copy these models and settings.">Template</span>{/if}
 
       <nav class="tabs" aria-label="Project views">
         <button class:on={tab === "models"} onclick={() => setTab("models")}>

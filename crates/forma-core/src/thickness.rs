@@ -196,9 +196,15 @@ fn ray_tri(t: &Tri, o: V, d: V) -> Option<f64> {
     (dist > 1e-6).then_some(dist)
 }
 
-/// Measure wall thickness. `positions` is the triangle soup (9 f32 per triangle);
-/// `inverted` flips the normals of meshes wound inside-out.
-pub fn measure(positions: &[f32], inverted: bool) -> Thickness {
+/// Wall thickness behind each triangle, mm, in mesh order; `-1` where nothing was
+/// measured (degenerate triangle, or the ray never found the far side).
+pub fn per_triangle(positions: &[f32], inverted: bool) -> Vec<f32> {
+    let (_, dist) = cast(positions, inverted);
+    dist.into_iter().map(|d| d.map_or(-1.0, |d| d as f32)).collect()
+}
+
+/// Casts one ray per triangle. Returns each triangle's area and measured thickness.
+fn cast(positions: &[f32], inverted: bool) -> (Vec<f64>, Vec<Option<f64>>) {
     let flip = if inverted { -1.0 } else { 1.0 };
     let mut tris = Vec::with_capacity(positions.len() / 9);
     let mut boxes = Vec::with_capacity(positions.len() / 9);
@@ -219,26 +225,38 @@ pub fn measure(positions: &[f32], inverted: bool) -> Thickness {
     }
 
     let bvh = Bvh::build(&tris, &boxes);
+    let dist = tris
+        .iter()
+        .enumerate()
+        .map(|(i, t)| {
+            if t.area <= 0.0 {
+                return None;
+            }
+            let d = [-t.n[0], -t.n[1], -t.n[2]];
+            let o = [t.centre[0] + d[0] * 1e-5, t.centre[1] + d[1] * 1e-5, t.centre[2] + d[2] * 1e-5];
+            let (dist, j) = bvh.nearest(&tris, o, d, i)?;
+            // The far side must face away from us (the ray is leaving the solid there).
+            (dot(tris[j].n, d) > 0.0).then_some(dist)
+        })
+        .collect();
+    (tris.iter().map(|t| t.area).collect(), dist)
+}
+
+/// Measure wall thickness. `positions` is the triangle soup (9 f32 per triangle);
+/// `inverted` flips the normals of meshes wound inside-out.
+pub fn measure(positions: &[f32], inverted: bool) -> Thickness {
+    let (areas, dists) = cast(positions, inverted);
     let mut hist = vec![0.0; BINS];
     let mut measured = 0.0;
     let mut samples: Vec<(f64, f64)> = Vec::new(); // (thickness, area) under 3 mm
 
-    for (i, t) in tris.iter().enumerate() {
-        if t.area <= 0.0 {
-            continue;
-        }
-        let d = [-t.n[0], -t.n[1], -t.n[2]];
-        let o = [t.centre[0] + d[0] * 1e-5, t.centre[1] + d[1] * 1e-5, t.centre[2] + d[2] * 1e-5];
-        let Some((dist, j)) = bvh.nearest(&tris, o, d, i) else { continue };
-        // The far side must face away from us (the ray is leaving the solid there).
-        if dot(tris[j].n, d) <= 0.0 {
-            continue;
-        }
-        measured += t.area;
+    for (area, dist) in areas.into_iter().zip(dists) {
+        let Some(dist) = dist else { continue };
+        measured += area;
         let bin = (dist / BIN_MM) as usize;
         if bin < BINS {
-            hist[bin] += t.area;
-            samples.push((dist, t.area));
+            hist[bin] += area;
+            samples.push((dist, area));
         }
     }
 
@@ -289,6 +307,16 @@ mod tests {
         let big = 2.0 * 1600.0;
         assert!((t.share_below(1.2) - big / t.measured_area).abs() < 1e-9);
         assert!((t.min_mm.unwrap() - 1.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn per_triangle_matches_the_plate() {
+        let m = cube(40.0, 40.0, 1.0);
+        let t = per_triangle(&m.positions, false);
+        assert_eq!(t.len(), 12);
+        // Top and bottom faces (4 triangles) see the 1 mm wall; sides see 40 mm.
+        assert_eq!(t.iter().filter(|d| (**d - 1.0).abs() < 1e-4).count(), 4);
+        assert_eq!(t.iter().filter(|d| (**d - 40.0).abs() < 1e-3).count(), 8);
     }
 
     #[test]
